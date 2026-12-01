@@ -155,8 +155,27 @@ def _ops_html(task: dict, number: int, identities: list, all_tasks: list,
             "</label>"
             '<button type="submit">統合する</button></form>'
         )
+    split_html = ""
+    if task["status"] != "archived":
+        split_html = (
+            '<details><summary>分離</summary>'
+            f'<form class="edit" method="post" action="/tasks/{tid}/split">'
+            f'<input type="hidden" name="revision" value="{html.escape(task["updated_at"])}">'
+            '<label>元のタスクに残す説明<textarea name="remaining" rows="4">'
+            f'{html.escape(task.get("description") or "")}</textarea></label>'
+            '<label>分離するタスクのタイトル<input name="title" required></label>'
+            '<label>分離する作業の説明<textarea name="description"></textarea></label>'
+            '<p>新しいタスクは未着手で作成し、担当・期限・案件・優先度・関連文書を引き継ぎます。</p>'
+            '<button type="submit">分離して保存</button></form></details>'
+        )
+    complete_html = ""
+    if task["status"] in ACTIVE_STATUSES:
+        complete_html = (
+            f'<form class="op" method="post" action="/tasks/{tid}/status">'
+            '<button name="status" value="done">完了にする</button></form>'
+        )
     return (
-        '<div class="ops">'
+        f'<div class="ops">{complete_html}'
         f'<form class="op" method="post" action="/tasks/{tid}/status">'
         f'<input type="hidden" name="tab" value="{tab}">'
         f'<label>状態 <select name="status">{status_opts}</select></label>'
@@ -177,7 +196,7 @@ def _ops_html(task: dict, number: int, identities: list, all_tasks: list,
         "</label>"
         f'<label>優先度 <select name="priority">{prio_opts}</select></label>'
         '<button type="submit">保存</button></form></details>'
-        f"{merge_html}</div>"
+        f"{merge_html}{split_html}</div>"
     )
 
 
@@ -343,7 +362,7 @@ _PAGE = """<!DOCTYPE html>
     <form class="filters" method="get" action="/">
       <input type="hidden" name="tab" value="{tab}">
       <select name="status">
-        <option value="">状態：すべて</option>{status_options}
+        <option value="">状態：標準表示</option>{status_options}
       </select>
       <select name="owner">
         <option value="">担当：すべて</option>{owner_options}
@@ -378,12 +397,13 @@ def _options(values, current, labels=None):
 @router.get("/", response_class=HTMLResponse)
 def dashboard(tab: str | None = None, status: str | None = None,
               owner: str | None = None, project: str | None = None):
-    tab = "done" if tab == "done" else "active"
+    tab = tab if tab in ("done", "candidates") else "active"
     now = datetime.now(timezone.utc)
     today = now.astimezone(JST).date()
     with _readonly():
         all_tasks = services.tasks_list(limit=500)
         identities = services.identities_list()
+        candidates = services.candidates_list() if tab == "candidates" else []
     owners = {i["id"]: i["name"] for i in identities}
     # 台帳番号は登録順（created_at 順）で固定する。タブ・絞り込みでは変わらない。
     numbers = {t["id"]: n for n, t in enumerate(all_tasks, start=1)}
@@ -419,6 +439,7 @@ def dashboard(tab: str | None = None, status: str | None = None,
     active_count = sum(1 for t in all_tasks if t["status"] in ACTIVE_STATUSES)
     done_count = sum(1 for t in all_tasks if t["status"] in DONE_STATUSES)
     tabs_html = (
+        f'<a class="tab{" active" if tab == "candidates" else ""}" href="/?tab=candidates">確定前</a>'
         f'<a class="tab{" active" if tab == "active" else ""}" href="/?tab=active">未完了（{active_count}）</a>'
         f'<a class="tab{" active" if tab == "done" else ""}" href="/?tab=done">完了（{done_count}）</a>'
     )
@@ -447,15 +468,29 @@ def dashboard(tab: str | None = None, status: str | None = None,
     else:
         tasks_html = '<p class="empty">条件に合うタスクがありません。</p>'
 
+    labels = STATUS_LABELS
+    project_rows = all_tasks
+    if tab == "candidates":
+        labels = CANDIDATE_STATES
+        tab_statuses = tuple(labels)
+        project_rows = candidates
+        visible_states = {status} if status in labels else {"pending", "held"}
+        tasks_html = "".join(
+            _candidate_html(c, identities, all_tasks, numbers, status if status in labels else "")
+            for c in candidates if c["state"] in visible_states
+            and (not owner or owners.get(c["owner_identity_id"]) == owner)
+            and (not project or c["project"] == project)
+        ) or '<p class="empty">条件に合う候補がありません。</p>'
+
     return _PAGE.format(
         sidebar=_research_sidebar(),
         counts=counts_html,
         tabs=tabs_html,
         tab=tab,
-        status_options=_options(list(tab_statuses), status or "", labels=STATUS_LABELS),
+        status_options=_options(list(tab_statuses), status or "", labels=labels),
         owner_options=_options(sorted(set(owners.values())), owner or ""),
         project_options=_options(
-            sorted({t["project"] for t in all_tasks if t.get("project")}),
+            sorted({t["project"] for t in project_rows if t.get("project")}),
             project or "",
         ),
         tasks_html=tasks_html,
@@ -625,3 +660,62 @@ def task_merge(task_id: str, target_id: str = Form(...),
     except ValueError as e:
         return _error(str(e))
     return _back(tab)
+
+
+@router.post("/tasks/{task_id}/split")
+def task_split(task_id: str, revision: str = Form(...), remaining: str = Form(""),
+               title: str = Form(...), description: str = Form("")):
+    try:
+        with _writeable():
+            services.tasks_split(task_id, revision, remaining, title, description)
+    except ValueError as e:
+        return _error(str(e))
+    return _back("active")
+
+CANDIDATE_STATES = {"pending": "確認待ち", "held": "保留", "dismissed": "見送り"}
+
+
+def _candidate_html(c, identities, all_tasks, numbers, selected_status):
+    esc = html.escape
+    target_options = _options([t["id"] for t in all_tasks if t["status"] != "archived"], "",
+                              {t["id"]: f'#{numbers[t["id"]]} {t["title"]}' for t in all_tasks})
+    owner_options = _options([i["id"] for i in identities], c["owner_identity_id"],
+                             {i["id"]: i["name"] for i in identities})
+    due = _parse_dt(c["due_at"])
+    date = due.astimezone(JST).date().isoformat() if due else ""
+    link = c["locator"] or ""
+    source = (f'<a href="{esc(link)}">元の議事録</a>' if link.startswith("https://")
+              else esc(link))
+    return (
+        f'<article class="task"><div class="top"><h3>{esc(c["title"])}</h3>'
+        f'<span class="badge st-open">{CANDIDATE_STATES[c["state"]]}</span></div>{source}'
+        f'<div class="ops"><form class="edit" method="post" action="/candidates/{c["id"]}">'
+        f'<input type="hidden" name="revision" value="{c["revision"]}">'
+        f'<input type="hidden" name="filter_state" value="{esc(selected_status or "")}">'
+        f'<label>タイトル<input type="text" name="title" required value="{esc(c["title"])}"></label>'
+        f'<label>説明<textarea name="description">{esc(c["description"])}</textarea></label>'
+        f'<label>担当<select name="owner"><option value="">未定</option>{owner_options}</select></label>'
+        f'<label>期限<input type="date" name="due" value="{date}"></label>'
+        f'<label>プロジェクト<input name="project" value="{esc(c["project"])}"></label>'
+        f'<label>確定先<select name="target_id"><option value="">新規タスク</option>{target_options}</select></label>'
+        '<div><button name="action" value="save">編集を保存</button> '
+        '<button name="action" value="confirmed">確定</button> '
+        '<button name="action" value="held">保留</button> '
+        '<button name="action" value="pending">確認待ちに戻す</button> '
+        '<button name="action" value="dismissed">見送り</button></div></form></div></article>'
+    )
+
+
+@router.post("/candidates/{candidate_id}")
+def candidate_action(candidate_id: str, revision: int = Form(...), action: str = Form(...),
+                     title: str = Form(...), description: str = Form(""), owner: str = Form(""),
+                     project: str = Form(""), due: str = Form(""), target_id: str = Form(""),
+                     filter_state: str = Form("")):
+    try:
+        with _writeable():
+            services.candidates_decide(candidate_id, revision, action, title, description, owner or None,
+                                       project, f"{due}T00:00:00+09:00" if due else None, target_id)
+    except ValueError as exc:
+        return _error(str(exc))
+    suffix = "&status=" + filter_state if filter_state in CANDIDATE_STATES else ""
+    return RedirectResponse("/?tab=candidates" + suffix, status_code=303)
