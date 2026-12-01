@@ -5,6 +5,8 @@ import json
 import os
 import subprocess
 import tempfile
+import urllib.request
+from urllib.parse import urlsplit
 from datetime import datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -22,8 +24,75 @@ PROMPT = """Google Drive コネクタで共有フォルダ 1INlk-g9LT3mbUnjtC98U
 通知設定、Orca習得、Mac動作確認は保留。この状態を尊重する。
 外部への書き込みや送信は行わない。承認は本人の明示指示で別途受ける。
 出力は JSON オブジェクトのみ。listed は全ページ列挙成功の真偽、processed は本文確認済みの新規・更新分の
-配列（各要素は id と modified_time の文字列）、review は日本語の承認候補一覧（番号・担当・期限・根拠・リンク）。
+配列（各要素は id、modified_time、文書の title、items 配列）。items は新規候補のみで、
+各要素は item_key、title、description の文字列。description に担当・期限の明記と根拠を含める。
+item_key は作業を表す固定識別子。並び順や更新日時は使わず、過去の同じ文書の同一作業には同じキーを使う。
+同じ作業の内容変更は既存候補を本人が確認できるよう review に明記する。候補がない文書も items は空配列。review は日本語の承認候補一覧（番号・担当・期限・根拠・リンク）。
 候補がない場合は空文字。retry は要再確認事項の文字列配列。以下が過去の処理結果。"""
+
+class RejectRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise RuntimeError("MCP の転送を拒否しました")
+
+
+def call_tool(name, arguments):
+    endpoint = os.environ["MINUTES_MCP_URL"]
+    parts = urlsplit(endpoint)
+    if (parts.scheme not in ("http", "https") or parts.hostname not in ("127.0.0.1", "::1")
+            or parts.username is not None or parts.password is not None
+            or parts.path != "/mcp" or parts.query or parts.fragment):
+        raise ValueError("MCP はループバックアドレスの /mcp を指定してください")
+    key = Path(os.environ["MINUTES_MCP_KEY_FILE"]).read_text().strip()
+    request = urllib.request.Request(
+        endpoint,
+        data=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                         "params": {"name": name, "arguments": arguments}}).encode(),
+        headers={"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
+                 "Authorization": f"Bearer {key}"})
+    client = urllib.request.build_opener(urllib.request.ProxyHandler({}), RejectRedirect())
+    with client.open(request, timeout=30) as response:
+        reply = json.load(response)
+    result = reply.get("result", {})
+    if "error" in reply or result.get("isError"):
+        raise RuntimeError(f"{name} に失敗")
+    value = result.get("structuredContent")
+    if value is None:
+        value = json.loads(result["content"][0]["text"])
+    if isinstance(value, dict) and set(value) == {"result"}:
+        value = value["result"]
+    if not isinstance(value, dict) or not value.get("id"):
+        raise RuntimeError(f"{name} の応答に ID がありません")
+    return value["id"]
+
+
+def validate_documents(documents):
+    ids = set()
+    for doc in documents:
+        if doc["id"] in ids or not isinstance(doc.get("title"), str) or not doc["title"].strip():
+            raise ValueError("文書の重複またはタイトル不備")
+        ids.add(doc["id"])
+        if not isinstance(doc.get("items"), list):
+            raise ValueError("候補配列が必要です")
+        keys = set()
+        for item in doc["items"]:
+            if not isinstance(item, dict) or not all(
+                isinstance(item.get(k), str) and item[k].strip()
+                for k in ("item_key", "title", "description")
+            ) or item["item_key"] in keys:
+                raise ValueError("候補の形式または識別子が不正")
+            keys.add(item["item_key"])
+
+
+def publish(documents):
+    for doc in documents:
+        document_id = call_tool("documents.ingest", {
+            "source": "drive", "external_id": doc["id"], "title": doc["title"],
+            "kind": "議事録", "locator": "https://docs.google.com/document/d/" + doc["id"] + "/edit"})
+        for item in doc["items"]:
+            call_tool("candidates.propose", {
+                "document_id": document_id, "item_key": item["item_key"],
+                "title": item["title"], "description": item["description"]})
+
 
 def main(retry_on_startup=False):
     os.umask(0o077)
@@ -42,15 +111,21 @@ def main(retry_on_startup=False):
         history = [json.loads(p.read_text()) for p in sorted(STATE.glob("review-*.json"))]
         seen = {f["id"]: f["modified_time"] for run in history for f in run["processed"]}
         previous = [run["review"] for run in history if run["review"]]
-        prompt = PROMPT + json.dumps({"seen": seen, "previous": previous}, ensure_ascii=False)
+        prompt = PROMPT + json.dumps({"seen": seen, "previous": previous, "previous_items": [
+            {"id": doc["id"], "items": doc["items"]} for run in history
+            for doc in run["processed"] if doc.get("items")]}, ensure_ascii=False)
         with tempfile.TemporaryDirectory(dir=STATE) as tmp:
             output = Path(tmp) / "result"
-            subprocess.run(["codex", "exec", "--ephemeral", "-s", "read-only",
-                            "-C", str(ROOT), "--output-last-message", str(output), "-"],
-                           input=prompt, text=True, stdout=subprocess.DEVNULL,
-                           stderr=subprocess.DEVNULL, timeout=900, check=True)
-            raw = output.read_text().strip()
-            result = json.loads(raw.removeprefix("```json").removesuffix("```").strip())
+            outbox = STATE / "outbox.json"
+            if outbox.exists():
+                result = json.loads(outbox.read_text())
+            else:
+                subprocess.run(["codex", "exec", "--ephemeral", "-s", "read-only",
+                                "-C", str(ROOT), "--output-last-message", str(output), "-"],
+                               input=prompt, text=True, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, timeout=900, check=True)
+                raw = output.read_text().strip()
+                result = json.loads(raw.removeprefix("```json").removesuffix("```").strip())
             if result.get("listed") is not True:
                 raise RuntimeError("Drive の全件列挙に失敗")
             processed, review, retry = (result[k] for k in ("processed", "review", "retry"))
@@ -59,10 +134,14 @@ def main(retry_on_startup=False):
                     and all(isinstance(f, dict) and all(isinstance(f.get(k), str) and f[k]
                             for k in ("id", "modified_time")) for f in processed)):
                 raise ValueError("抽出結果の形式が不正")
+            validate_documents(processed)
             if processed or review or retry:
-                stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-                output.write_text(json.dumps(result, ensure_ascii=False, indent=2))
-                output.replace(STATE / f"review-{stamp}.json")
+                if not outbox.exists():
+                    output.write_text(json.dumps(result, ensure_ascii=False, indent=2))
+                    output.replace(outbox)
+                publish(processed)
+                stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+                outbox.replace(STATE / f"review-{stamp}.json")
             entries = []
             for saved in sorted(STATE.glob("review-*.json"), reverse=True):
                 run = json.loads(saved.read_text())
