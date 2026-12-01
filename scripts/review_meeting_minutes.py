@@ -94,6 +94,26 @@ def publish(documents):
                 "title": item["title"], "description": item["description"]})
 
 
+def archive_outbox(outbox):
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    outbox.replace(STATE / f"review-{stamp}.json")
+
+
+def extract(prompt, output):
+    env = os.environ.copy()
+    key_file = env.pop("MINUTES_MCP_KEY_FILE", None)
+    env.pop("MINUTES_MCP_URL", None)
+    command = ["codex", "exec", "--ephemeral", "-s", "read-only",
+               "-C", str(ROOT), "--output-last-message", str(output), "-"]
+    if key_file:
+        key_path = Path(key_file).resolve(strict=True)
+        command = ["bwrap", "--die-with-parent", "--unshare-pid",
+                   "--dev-bind", "/", "/", "--proc", "/proc",
+                   "--ro-bind", "/dev/null", str(key_path), "--", *command]
+    subprocess.run(command, env=env, input=prompt, text=True, stdout=subprocess.DEVNULL,
+                   stderr=subprocess.DEVNULL, timeout=900, check=True)
+
+
 def main(retry_on_startup=False):
     os.umask(0o077)
     STATE.mkdir(parents=True, exist_ok=True)
@@ -108,6 +128,12 @@ def main(retry_on_startup=False):
         # 初回の失敗日を保持し、途中で停止しても次回起動時に再試行する。
         if not pending.exists():
             pending.touch()
+        outbox = STATE / "outbox.json"
+        if outbox.exists():
+            saved_result = json.loads(outbox.read_text())
+            validate_documents(saved_result["processed"])
+            publish(saved_result["processed"])
+            archive_outbox(outbox)
         history = [json.loads(p.read_text()) for p in sorted(STATE.glob("review-*.json"))]
         seen = {f["id"]: f["modified_time"] for run in history for f in run["processed"]}
         previous = [run["review"] for run in history if run["review"]]
@@ -116,16 +142,9 @@ def main(retry_on_startup=False):
             for doc in run["processed"] if doc.get("items")]}, ensure_ascii=False)
         with tempfile.TemporaryDirectory(dir=STATE) as tmp:
             output = Path(tmp) / "result"
-            outbox = STATE / "outbox.json"
-            if outbox.exists():
-                result = json.loads(outbox.read_text())
-            else:
-                subprocess.run(["codex", "exec", "--ephemeral", "-s", "read-only",
-                                "-C", str(ROOT), "--output-last-message", str(output), "-"],
-                               input=prompt, text=True, stdout=subprocess.DEVNULL,
-                               stderr=subprocess.DEVNULL, timeout=900, check=True)
-                raw = output.read_text().strip()
-                result = json.loads(raw.removeprefix("```json").removesuffix("```").strip())
+            extract(prompt, output)
+            raw = output.read_text().strip()
+            result = json.loads(raw.removeprefix("```json").removesuffix("```").strip())
             if result.get("listed") is not True:
                 raise RuntimeError("Drive の全件列挙に失敗")
             processed, review, retry = (result[k] for k in ("processed", "review", "retry"))
@@ -136,12 +155,10 @@ def main(retry_on_startup=False):
                 raise ValueError("抽出結果の形式が不正")
             validate_documents(processed)
             if processed or review or retry:
-                if not outbox.exists():
-                    output.write_text(json.dumps(result, ensure_ascii=False, indent=2))
-                    output.replace(outbox)
+                output.write_text(json.dumps(result, ensure_ascii=False, indent=2))
+                output.replace(outbox)
                 publish(processed)
-                stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-                outbox.replace(STATE / f"review-{stamp}.json")
+                archive_outbox(outbox)
             entries = []
             for saved in sorted(STATE.glob("review-*.json"), reverse=True):
                 run = json.loads(saved.read_text())

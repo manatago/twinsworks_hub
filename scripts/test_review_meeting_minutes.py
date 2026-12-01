@@ -29,9 +29,14 @@ class MinutesTest(unittest.TestCase):
         doc = {"id": "drive-file", "modified_time": "v1", "title": "会議", "items": items}
 
         def extract(command, **kwargs):
+            self.assertNotIn("MINUTES_MCP_KEY_FILE", kwargs["env"])
+            self.assertNotIn("MINUTES_MCP_URL", kwargs["env"])
+            self.assertEqual(command[0], "bwrap")
+            self.assertIn(str(key), command[:command.index("--")])
+            processed = [] if doc["modified_time"] in kwargs["input"] else [doc]
             output = Path(command[command.index("--output-last-message") + 1])
-            output.write_text(json.dumps({"listed": True, "processed": [doc],
-                                          "review": "確認待ち", "retry": []}))
+            output.write_text(json.dumps({"listed": True, "processed": processed,
+                                          "review": "確認待ち" if processed else "", "retry": []}))
 
         def endpoint(request, timeout):
             nonlocal failed
@@ -63,12 +68,12 @@ class MinutesTest(unittest.TestCase):
                 with self.assertRaises(TimeoutError):
                     minutes.main()
                 self.assertFalse(list(state.glob("review-*.json")))
-                minutes.main()
                 self.assertEqual(extraction.call_count, 1)
                 self.assertEqual(len(candidates), 2)
                 doc["modified_time"] = "v2"
                 items.append({"item_key": "third", "title": "追加", "description": "合意"})
                 minutes.main()
+                self.assertEqual(extraction.call_count, 2)
                 self.assertIn("v1", extraction.call_args.kwargs["input"])
                 self.assertEqual(docs, {("drive", "drive-file")})
                 self.assertEqual(len(candidates), 3)
