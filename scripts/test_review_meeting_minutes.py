@@ -20,6 +20,53 @@ class MinutesTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             minutes.RejectRedirect().redirect_request(None, None, 302, "", {}, "https://example.org")
 
+    def test_bad_configuration_stops_before_extraction(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            empty = Path(tmp) / "empty"
+            empty.write_text("  ")
+            for key in (None, "", str(empty), str(empty.parent), str(empty.parent / "missing")):
+                env = {"MINUTES_MCP_URL": "http://127.0.0.1/mcp"}
+                if key is not None:
+                    env["MINUTES_MCP_KEY_FILE"] = key
+                with (self.subTest(key=key), patch.dict(minutes.os.environ, env, clear=True),
+                      patch.object(minutes.subprocess, "run") as launch):
+                    with self.assertRaises((ValueError, OSError)):
+                        minutes.extract("test", Path(tmp) / "output")
+                    launch.assert_not_called()
+
+    def test_legacy_review_does_not_suppress_sync_and_change_only_is_reported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            doc = {"id": "legacy", "modified_time": "v1"}
+            legacy = {"processed": [doc.copy()], "review": "legacy-only-review", "retry": []}
+            (state / "review-20261201T000000Z.json").write_text(json.dumps(legacy))
+            item = {"item_key": "prepare", "title": "準備", "description": "合意"}
+            doc.update(title="議事録", items=[item])
+            result = {"listed": True, "processed": [doc], "review": "準備", "retry": [],
+                      "has_changes": False}
+            prompts = []
+
+            def extract(prompt, output):
+                prompts.append(json.loads(prompt[len(minutes.PROMPT):]))
+                output.write_text(json.dumps(result))
+
+            with (patch.object(minutes, "STATE", state), patch.object(minutes, "extract", extract),
+                  patch.object(minutes, "call_tool", return_value="doc") as publish):
+                minutes.main()
+                self.assertEqual(prompts[0]["seen"], {})
+                self.assertNotIn("legacy-only-review", prompts[0]["previous"])
+                self.assertEqual(publish.call_count, 2)
+                doc.update(modified_time="v2", items=[])
+                result.update(has_changes=True, review="")
+                with self.assertRaises(ValueError):
+                    minutes.main()
+                self.assertEqual(publish.call_count, 2)
+                result["review"] = "既存項目の期限変更を確認"
+                minutes.main()
+                self.assertEqual(prompts[-1]["seen"], {"legacy": "v1"})
+                self.assertIn(result["review"], (state / "inbox.md").read_text())
+                self.assertEqual(publish.call_count, 3)
+
     def test_resume_and_updated_document(self):
         docs = set()
         candidates = set()
@@ -36,7 +83,7 @@ class MinutesTest(unittest.TestCase):
             processed = [] if doc["modified_time"] in kwargs["input"] else [doc]
             output = Path(command[command.index("--output-last-message") + 1])
             output.write_text(json.dumps({"listed": True, "processed": processed,
-                                          "review": "確認待ち" if processed else "", "retry": []}))
+                                          "has_changes": False, "review": "確認待ち" if processed else "", "retry": []}))
 
         def endpoint(request, timeout):
             nonlocal failed

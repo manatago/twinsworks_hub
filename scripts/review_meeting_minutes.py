@@ -28,21 +28,38 @@ PROMPT = """Google Drive コネクタで共有フォルダ 1INlk-g9LT3mbUnjtC98U
 各要素は item_key、title、description の文字列。description に担当・期限の明記と根拠を含める。
 item_key は作業を表す固定識別子。並び順や更新日時は使わず、過去の同じ文書の同一作業には同じキーを使う。
 同じ作業の内容変更は既存候補を本人が確認できるよう review に明記する。候補がない文書も items は空配列。review は日本語の承認候補一覧（番号・担当・期限・根拠・リンク）。
-候補がない場合は空文字。retry は要再確認事項の文字列配列。以下が過去の処理結果。"""
+has_changes は既存候補の内容変更があるかを示す真偽値。変更だけでも review に変更内容とリンクを記す。
+新規候補も既存候補の変更もない場合のみ review は空文字。retry は要再確認事項の文字列配列。以下が過去の処理結果。"""
 
 class RejectRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         raise RuntimeError("MCP の転送を拒否しました")
 
 
-def call_tool(name, arguments):
-    endpoint = os.environ["MINUTES_MCP_URL"]
+def connection_settings():
+    endpoint = os.environ.get("MINUTES_MCP_URL", "")
     parts = urlsplit(endpoint)
-    if (parts.scheme not in ("http", "https") or parts.hostname not in ("127.0.0.1", "::1")
+    port = parts.port
+    host = "[::1]" if parts.hostname == "::1" else "127.0.0.1"
+    authority = host if port is None else f"{host}:{port}"
+    if (parts.netloc != authority or parts.scheme not in ("http", "https") or parts.hostname not in ("127.0.0.1", "::1")
             or parts.username is not None or parts.password is not None
             or parts.path != "/mcp" or parts.query or parts.fragment):
         raise ValueError("MCP はループバックアドレスの /mcp を指定してください")
-    key = Path(os.environ["MINUTES_MCP_KEY_FILE"]).read_text().strip()
+    key_file = os.environ.get("MINUTES_MCP_KEY_FILE")
+    if not key_file:
+        raise ValueError("MINUTES_MCP_KEY_FILE が必要です")
+    key_path = Path(key_file).resolve(strict=True)
+    if not key_path.is_file():
+        raise ValueError("MCP キーには通常ファイルを指定してください")
+    key = key_path.read_text().strip()
+    if not key or any(char.isspace() for char in key) or not key.isascii() or not key.isprintable():
+        raise ValueError("MCP キーの形式を確認してください")
+    return endpoint, key_path, key
+
+
+def call_tool(name, arguments):
+    endpoint, _, key = connection_settings()
     request = urllib.request.Request(
         endpoint,
         data=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
@@ -100,16 +117,15 @@ def archive_outbox(outbox):
 
 
 def extract(prompt, output):
+    key_path = connection_settings()[1]
     env = os.environ.copy()
-    key_file = env.pop("MINUTES_MCP_KEY_FILE", None)
-    env.pop("MINUTES_MCP_URL", None)
-    command = ["codex", "exec", "--ephemeral", "-s", "read-only",
+    env.pop("MINUTES_MCP_KEY_FILE")
+    env.pop("MINUTES_MCP_URL")
+    command = ["bwrap", "--die-with-parent", "--unshare-pid",
+               "--dev-bind", "/", "/", "--proc", "/proc",
+               "--ro-bind", "/dev/null", str(key_path), "--",
+               "codex", "exec", "--ephemeral", "-s", "read-only",
                "-C", str(ROOT), "--output-last-message", str(output), "-"]
-    if key_file:
-        key_path = Path(key_file).resolve(strict=True)
-        command = ["bwrap", "--die-with-parent", "--unshare-pid",
-                   "--dev-bind", "/", "/", "--proc", "/proc",
-                   "--ro-bind", "/dev/null", str(key_path), "--", *command]
     subprocess.run(command, env=env, input=prompt, text=True, stdout=subprocess.DEVNULL,
                    stderr=subprocess.DEVNULL, timeout=900, check=True)
 
@@ -135,6 +151,7 @@ def main(retry_on_startup=False):
             publish(saved_result["processed"])
             archive_outbox(outbox)
         history = [json.loads(p.read_text()) for p in sorted(STATE.glob("review-*.json"))]
+        history = [run for run in history if run.get("sync_version") == 1]
         seen = {f["id"]: f["modified_time"] for run in history for f in run["processed"]}
         previous = [run["review"] for run in history if run["review"]]
         prompt = PROMPT + json.dumps({"seen": seen, "previous": previous, "previous_items": [
@@ -154,6 +171,11 @@ def main(retry_on_startup=False):
                             for k in ("id", "modified_time")) for f in processed)):
                 raise ValueError("抽出結果の形式が不正")
             validate_documents(processed)
+            changes = result.get("has_changes")
+            if not isinstance(changes, bool) or ((changes or any(doc["items"] for doc in processed))
+                                                 and not review.strip()):
+                raise ValueError("新規候補または変更点の確認内容が必要です")
+            result["sync_version"] = 1
             if processed or review or retry:
                 output.write_text(json.dumps(result, ensure_ascii=False, indent=2))
                 output.replace(outbox)
