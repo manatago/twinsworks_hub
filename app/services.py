@@ -201,6 +201,32 @@ def tasks_update(task_id: str, title: str | None = None,
     return db.to_jsonable(task)
 
 
+def tasks_split(task_id: str, revision: str, remaining: str,
+                title: str, description: str) -> None:
+    auth.require_scope("tasks:write")
+    if not title.strip():
+        raise ValueError("分離するタスクのタイトルを入力してください。")
+    with db.connect() as conn:
+        source = _row(conn, f"SELECT {_TASK_COLUMNS} FROM tasks WHERE id = %s FOR UPDATE",
+                      (task_id,))
+        if not source or source["status"] == "archived":
+            raise ValueError("このタスクは分離できません。")
+        if revision != db.to_jsonable(source["updated_at"]):
+            raise ValueError("元のタスクが更新されています。一覧を開き直してください。")
+        child = _insert_task(
+            conn, title=title.strip(), description=description,
+            owner_identity_id=source["owner_identity_id"], due_at=source["due_at"],
+            source=source["source"], project=source["project"], priority=source["priority"],
+        )
+        conn.execute(
+            "INSERT INTO task_documents (task_id, document_id)"
+            " SELECT %s, document_id FROM task_documents WHERE task_id = %s",
+            (child["id"], task_id),
+        )
+        conn.execute("UPDATE tasks SET description = %s, updated_at = now() WHERE id = %s",
+                     (remaining, task_id))
+
+
 def tasks_merge(source_task_id: str, target_task_id: str) -> dict:
     """source タスクを target タスクへ統合する（2026-11-21 の手作業の定型化）。
 
@@ -485,3 +511,59 @@ def ingestion_record_checkpoint(source: str,
             (source, last_external_id, last_seen_at),
         )
     return db.to_jsonable(row)
+
+
+def candidates_propose(document_id, item_key, title, description="", owner_identity_id=None,
+                       project="", due_at=None):
+    auth.require_scope("tasks:write")
+    if not item_key.strip() or not title.strip():
+        raise ValueError("候補の識別子とタイトルが必要です。")
+    with db.connect() as conn:
+        conn.execute(
+            """INSERT INTO task_candidates
+               (document_id,item_key,title,description,owner_identity_id,project,due_at)
+               VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (document_id,item_key) DO NOTHING""",
+            (document_id, item_key, title.strip(), description, owner_identity_id, project, due_at),
+        )
+        return db.to_jsonable(_row(conn, "SELECT id,state FROM task_candidates "
+                                   "WHERE document_id=%s AND item_key=%s", (document_id, item_key)))
+
+
+def candidates_list():
+    auth.require_scope("tasks:read")
+    with db.connect() as conn:
+        return db.to_jsonable(_rows(conn, """SELECT c.*, d.locator FROM task_candidates c
+            JOIN documents d ON d.id=c.document_id WHERE c.state <> 'confirmed'
+            ORDER BY c.created_at DESC, c.id"""))
+
+
+def candidates_decide(candidate_id, revision, action, title, description, owner, project,
+                      due_at, target_id):
+    auth.require_scope("tasks:write")
+    if not title.strip() or action not in ("save", "held", "pending", "dismissed", "confirmed"):
+        raise ValueError("タイトルまたは操作が無効です。")
+    with db.connect() as conn:
+        row = _row(conn, "SELECT * FROM task_candidates WHERE id=%s FOR UPDATE", (candidate_id,))
+        if not row or row["revision"] != revision or row["state"] == "confirmed":
+            raise ValueError("他の操作で更新されています。一覧を開き直してください。")
+        state = row["state"] if action == "save" else action
+        task_id = None
+        if state == "confirmed":
+            if target_id:
+                target = _row(conn, """UPDATE tasks SET description=concat_ws(E'\\n\\n',
+                    NULLIF(description,''), %s::text), updated_at=now()
+                    WHERE id=%s AND status <> 'archived' RETURNING id""",
+                    (title.strip() + ("\n" + description if description else ""), target_id))
+                if not target:
+                    raise ValueError("追記先のタスクを確認してください。")
+            else:
+                target = _insert_task(conn, title=title.strip(), description=description,
+                                      owner_identity_id=owner, due_at=due_at, source="会議",
+                                      project=project, priority="normal")
+            task_id = target["id"]
+            conn.execute("INSERT INTO task_documents VALUES (%s,%s) ON CONFLICT DO NOTHING",
+                         (task_id, row["document_id"]))
+        conn.execute("""UPDATE task_candidates SET state=%s,title=%s,description=%s,
+                     owner_identity_id=%s,project=%s,due_at=%s,task_id=%s,revision=revision+1
+                     WHERE id=%s""",
+                     (state, title.strip(), description, owner, project, due_at, task_id, candidate_id))
