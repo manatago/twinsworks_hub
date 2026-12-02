@@ -24,7 +24,7 @@ PROMPT = """Google Drive コネクタで共有フォルダ 1INlk-g9LT3mbUnjtC98U
 通知設定、Orca習得、Mac動作確認は保留。この状態を尊重する。
 外部への書き込みや送信は行わない。承認は本人の明示指示で別途受ける。
 出力は JSON オブジェクトのみ。listed は全ページ列挙成功の真偽、processed は本文確認済みの新規・更新分の
-配列（各要素は id、modified_time、文書の title、items 配列）。items には新規候補と、更新前と比べて内容が変わった既存項目を入れる。
+配列（各要素は id、Drive のタイムゾーン付き ISO 日時 modified_time、文書の title、items 配列）。items には新規候補と、更新前と比べて内容が変わった既存項目を入れる。
 各要素に item_key、title、description の文字列を入れる。description には担当・期限を裏付ける発言を含める。
 担当が一人に明示された場合だけ owner_name に会議での名前を、期限が一日に確定した場合だけ due_date に日本時間の日付（YYYY-MM-DD）を入れる。
 複数人や不明の担当、曖昧な期限の欄は省略し、手動確認用に発言を説明に残す。
@@ -108,6 +108,17 @@ def validate_documents(documents):
             keys.add(item["item_key"])
 
 
+def validate_revisions(documents):
+    for doc in documents:
+        value = doc.get("modified_time")
+        try:
+            stamp = datetime.fromisoformat(value)
+        except (ValueError, TypeError):
+            stamp = None
+        if stamp is None or stamp.utcoffset() is None:
+            raise ValueError("Drive 更新日時にはタイムゾーン付き ISO 日時が必要です")
+
+
 def publish(documents, *, version):
     for doc in documents:
         document_id = call_tool("documents.ingest", {
@@ -125,9 +136,9 @@ def publish(documents, *, version):
             call_tool("candidates.propose", proposal)
 
 
-def archive_outbox(outbox):
+def archive_outbox(outbox, prefix="review"):
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-    outbox.replace(STATE / f"review-{stamp}.json")
+    outbox.replace(STATE / f"{prefix}-{stamp}.json")
 
 
 def extract(prompt, output):
@@ -162,8 +173,15 @@ def main(retry_on_startup=False):
         if outbox.exists():
             saved_result = json.loads(outbox.read_text())
             validate_documents(saved_result["processed"])
-            publish(saved_result["processed"], version=saved_result.get("sync_version", 1))
-            archive_outbox(outbox)
+            version = saved_result.get("sync_version", 1)
+            try:
+                if version >= 2:
+                    validate_revisions(saved_result["processed"])
+            except ValueError:
+                archive_outbox(outbox, "invalid-outbox")
+            else:
+                publish(saved_result["processed"], version=version)
+                archive_outbox(outbox)
         history = [json.loads(p.read_text()) for p in sorted(STATE.glob("review-*.json"))]
         history = [run for run in history if run.get("sync_version") in (1, 2)]
         seen = {f["id"]: f["modified_time"] for run in history for f in run["processed"]}
@@ -185,6 +203,7 @@ def main(retry_on_startup=False):
                             for k in ("id", "modified_time")) for f in processed)):
                 raise ValueError("抽出結果の形式が不正")
             validate_documents(processed)
+            validate_revisions(processed)
             changes = result.get("has_changes")
             if not isinstance(changes, bool) or ((changes or any(doc["items"] for doc in processed))
                                                  and not review.strip()):

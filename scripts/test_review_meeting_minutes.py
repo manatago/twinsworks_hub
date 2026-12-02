@@ -60,6 +60,34 @@ class MinutesTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 resolve_fields(query, due_date="2027-02-29")
 
+    def test_invalid_revision_does_not_poison_outbox_or_history(self):
+        for version in (None, 1, 2):
+            with self.subTest(version=version), tempfile.TemporaryDirectory() as tmp:
+                state = Path(tmp)
+                doc = {"id": "bad-revision", "modified_time": "2026-12-01T12:00:00",
+                       "title": "会議", "items": []}
+                result = {"listed": True, "processed": [doc], "review": "", "retry": [],
+                          "has_changes": False}
+                if version:
+                    original = json.dumps(dict(result, sync_version=version))
+                    (state / "outbox.json").write_text(original)
+                def extract(prompt, output):
+                    seen = json.loads(prompt[len(minutes.PROMPT):])["seen"]
+                    self.assertEqual(doc["id"] in seen, version == 1)
+                    output.write_text(json.dumps(result if version is None else dict(result, processed=[])))
+                with (patch.object(minutes, "STATE", state), patch.object(minutes, "extract", extract),
+                      patch.object(minutes, "call_tool", return_value="id") as mcp):
+                    if version is None:
+                        with self.assertRaises(ValueError):
+                            minutes.main()
+                    else:
+                        minutes.main()
+                    self.assertEqual(mcp.call_count, int(version == 1))
+                    self.assertFalse((state / "outbox.json").exists())
+                    if version == 2:
+                        self.assertEqual(next(state.glob("invalid-outbox-*.json")).read_text(), original)
+                        self.assertFalse(list(state.glob("review-*.json")))
+
     def test_external_endpoint_rejected_before_key_read(self):
         with patch.dict(minutes.os.environ, MINUTES_MCP_URL="https://example.org/mcp",
                         MINUTES_MCP_KEY_FILE="/missing"):
@@ -87,7 +115,7 @@ class MinutesTest(unittest.TestCase):
     def test_legacy_review_does_not_suppress_sync_and_change_only_is_reported(self):
         with tempfile.TemporaryDirectory() as tmp:
             state = Path(tmp)
-            doc = {"id": "legacy", "modified_time": "v1"}
+            doc = {"id": "legacy", "modified_time": "2026-12-01T12:00:00Z"}
             legacy = {"processed": [doc.copy()], "review": "legacy-only-review", "retry": []}
             (state / "review-20261201T000000Z.json").write_text(json.dumps(legacy))
             item = {"item_key": "prepare", "title": "準備", "description": "合意"}
@@ -106,7 +134,7 @@ class MinutesTest(unittest.TestCase):
                 self.assertEqual(prompts[0]["seen"], {})
                 self.assertNotIn("legacy-only-review", prompts[0]["previous"])
                 self.assertEqual(publish.call_count, 2)
-                doc.update(modified_time="v2", items=[])
+                doc.update(modified_time="2026-12-02T12:00:00+09:00", items=[])
                 result.update(has_changes=True, review="")
                 with self.assertRaises(ValueError):
                     minutes.main()
@@ -117,10 +145,10 @@ class MinutesTest(unittest.TestCase):
                     minutes.main()
                 doc["items"] = [dict(item, due_date="2026-12-04")]
                 minutes.main()
-                self.assertEqual(prompts[-1]["seen"], {"legacy": "v1"})
+                self.assertEqual(prompts[-1]["seen"], {"legacy": "2026-12-01T12:00:00Z"})
                 self.assertIn(result["review"], (state / "inbox.md").read_text())
                 self.assertEqual(publish.call_count, 4)
-                self.assertEqual(publish.call_args.args[1]["source_revision"], "v2")
+                self.assertEqual(publish.call_args.args[1]["source_revision"], "2026-12-02T12:00:00+09:00")
 
     def test_resume_and_updated_document(self):
         docs = set()
@@ -128,7 +156,7 @@ class MinutesTest(unittest.TestCase):
         failed = False
         items = [{"item_key": key, "title": key, "description": "会議で合意"}
                  for key in ("first", "second")]
-        doc = {"id": "drive-file", "modified_time": "v1", "title": "会議", "items": items}
+        doc = {"id": "drive-file", "modified_time": "2026-12-01T12:00:00Z", "title": "会議", "items": items}
 
         def extract(command, **kwargs):
             self.assertNotIn("MINUTES_MCP_KEY_FILE", kwargs["env"])
@@ -172,11 +200,11 @@ class MinutesTest(unittest.TestCase):
                 self.assertFalse(list(state.glob("review-*.json")))
                 self.assertEqual(extraction.call_count, 1)
                 self.assertEqual(len(candidates), 2)
-                doc["modified_time"] = "v2"
+                doc["modified_time"] = "2026-12-02T12:00:00+09:00"
                 items.append({"item_key": "third", "title": "追加", "description": "合意"})
                 minutes.main()
                 self.assertEqual(extraction.call_count, 2)
-                self.assertIn("v1", extraction.call_args.kwargs["input"])
+                self.assertIn("2026-12-01T12:00:00Z", extraction.call_args.kwargs["input"])
                 self.assertEqual(docs, {("drive", "drive-file")})
                 self.assertEqual(len(candidates), 3)
                 self.assertFalse((state / "outbox.json").exists())
