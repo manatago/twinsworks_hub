@@ -146,6 +146,15 @@ class MinutesRevisionsTest(unittest.TestCase):
         self.assertEqual(self.client.post(path, data={"status": "open"}, follow_redirects=False).status_code, 303)
         self.assertIn("対象外の案件", self.client.get("/?tab=active").text)
 
+    def test_merge_into_excluded_task_preserves_source(self):
+        source = services.tasks_create("元の作業")
+        target = services.tasks_create("統合先", description="元の説明")
+        services.tasks_update_status(target["id"], "excluded")
+        with self.assertRaises(ValueError):
+            services.tasks_merge(source["id"], target["id"])
+        self.assertEqual(services.tasks_get(source["id"])["status"], "open")
+        self.assertEqual(services.tasks_get(target["id"])["description"], "元の説明")
+
     def test_confirm_form_requires_explicit_destination(self):
         self.send()
         row = self.row()
