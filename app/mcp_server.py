@@ -193,7 +193,9 @@ def ingestion_record_checkpoint(source: str,
 @mcp.tool(name="candidates.propose")
 def candidates_propose(document_id: str, item_key: str, title: str, description: str = "",
                        owner_identity_id: str | None = None, project: str = "",
-                       due_at: str | None = None) -> dict:
-    """議事録から確認待ち候補を登録。同一文書・同一項目の再送は既存候補を返す。"""
+                       due_at: str | None = None, owner_name: str | None = None,
+                       due_date: str | None = None, source_revision: str | None = None) -> dict:
+    """議事録から確認待ち候補を登録。更新版の同一項目は変更案として本人の確認を待つ。"""
     return services.candidates_propose(document_id, item_key, title, description,
-                                      owner_identity_id, project, due_at)
+                                      owner_identity_id, project, due_at, owner_name,
+                                      due_date, source_revision)

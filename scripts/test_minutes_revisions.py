@@ -1,0 +1,139 @@
+"""議事メモの更新を隔離 PostgreSQL スキーマと HTTP で検証する。"""
+
+import os
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+from uuid import uuid4
+
+import psycopg
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from psycopg.conninfo import make_conninfo
+from psycopg.sql import Identifier, SQL
+
+from app import auth, dashboard, services
+from app import minutes_revisions
+
+ROOT = Path(__file__).resolve().parents[1]
+URL = os.environ.get("MINUTES_TEST_DATABASE_URL")
+
+
+@unittest.skipUnless(URL, "MINUTES_TEST_DATABASE_URL で検証用 DB を指定")
+class MinutesRevisionsTest(unittest.TestCase):
+    def setUp(self):
+        schema = "minutes_test_" + uuid4().hex
+        with psycopg.connect(URL) as conn:
+            conn.execute(SQL("CREATE SCHEMA {}").format(Identifier(schema)))
+        self.addCleanup(self.drop_schema, schema)
+        url = make_conninfo(URL, options="-csearch_path=" + schema)
+        env = patch.dict(os.environ, DATABASE_URL=url)
+        env.start()
+        self.addCleanup(env.stop)
+        with psycopg.connect(url) as conn:
+            for migration in sorted((ROOT / "db/migrations").glob("*.sql")):
+                conn.execute(migration.read_text())
+        token = auth.set_current_agent({"scopes": ["tasks:write", "tasks:read", "ingestion:write"]})
+        self.addCleanup(auth.reset_current_agent, token)
+        self.doc = services.documents_ingest("会議", "https://docs.google.com/test")["id"]
+        app = FastAPI()
+        app.include_router(dashboard.router)
+        app.include_router(minutes_revisions.router)
+        self.client = TestClient(app)
+
+    def drop_schema(self, schema):
+        with psycopg.connect(URL) as conn:
+            conn.execute(SQL("DROP SCHEMA {} CASCADE").format(Identifier(schema)))
+
+    def send(self, title="初版", day=1, **kw):
+        revision = f"2026-12-{day:02}T12:00:00Z" if day else None
+        return services.candidates_propose(self.doc, "stable", title, description="説明",
+                                           source_revision=revision, **kw)["id"]
+
+    def row(self):
+        return services.candidates_list()[0]
+
+    def decide(self, row, action, target=None, title=None):
+        services.candidates_decide(row["id"], row["revision"], action, title or row["title"],
+                                   row["description"], row["owner_identity_id"], row["project"],
+                                   row["due_at"], target)
+
+    def revisions(self):
+        return services.candidate_revisions_list()
+
+    def post(self, change, action):
+        return self.client.post("/candidate-revisions/" + change["id"], data={
+            "revision": change["revision"], "task_version": change["task_version"] or "",
+            "action": action}, follow_redirects=False)
+
+    def test_replay_hold_manual_and_revert(self):
+        self.send()
+        self.decide(self.row(), "held", title="本人のタイトル")
+        self.send(day=2)
+        self.assertEqual(self.revisions(), [])
+        self.send("新しい案", 3)
+        self.send("古い案", 2)
+        item, = self.revisions()
+        self.assertEqual(self.row()["title"], "本人のタイトル")
+        self.assertEqual(self.row()["state"], "held")
+        self.assertEqual(item["changes"], {"title": "新しい案"})
+        self.assertIn("新しい案", self.client.get("/candidate-revisions").text)
+        self.assertEqual(self.post(item, "dismiss").status_code, 303)
+        self.send("新しい案", 3)
+        self.assertEqual(self.revisions(), [])
+        self.send("訂正", 4)
+        self.send("新しい案", 5)
+        self.assertEqual(self.revisions(), [])
+
+    def test_legacy_dismissed_and_stale_decision(self):
+        self.send(day=None)
+        self.decide(self.row(), "dismissed")
+        self.send("変更", 2)
+        first, = self.revisions()
+        self.decide(self.row(), "save", title="別の編集")
+        self.assertEqual(self.post(first, "apply").status_code, 409)
+        current, = self.revisions()
+        self.assertEqual(self.post(current, "apply").status_code, 303)
+        self.assertEqual((self.row()["state"], self.row()["title"]), ("dismissed", "変更"))
+        self.assertEqual(self.post(current, "apply").status_code, 409)
+
+    def test_confirmed_created_task_and_conflict(self):
+        self.send()
+        self.decide(self.row(), "confirmed")
+        task, = services.tasks_list()
+        self.send("翌日分", 2)
+        first, = self.revisions()
+        services.tasks_update_status(task["id"], "in_progress")
+        self.assertEqual(self.post(first, "apply").status_code, 409)
+        current, = self.revisions()
+        self.assertEqual(self.post(current, "apply").status_code, 303)
+        task, = services.tasks_list()
+        self.assertEqual((task["title"], task["status"]), ("翌日分", "in_progress"))
+
+    def test_appended_task_keeps_title_and_description(self):
+        other = services.tasks_create("別会議の作業", description="元の説明")
+        self.send()
+        self.decide(self.row(), "confirmed", other["id"])
+        self.send("追加作業の訂正", 2)
+        change, = self.revisions()
+        self.assertEqual(self.post(change, "apply").status_code, 303)
+        task, = services.tasks_list()
+        self.assertEqual(task["title"], other["title"])
+        self.assertIn("元の説明", task["description"])
+        self.assertEqual(task["description"].count("追加作業の訂正"), 1)
+
+    def test_old_schema_data_and_omitted_due_date(self):
+        with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+            conn.execute("""INSERT INTO task_candidates(document_id,item_key,title,description,due_at)
+                         VALUES (%s,'stable','既存','説明','2026-12-10T00:00:00+09:00')""",
+                         (self.doc,))
+        self.send("更新", 2)
+        first, = self.revisions()
+        self.assertEqual(first["changes"], {"title": "更新"})
+        self.assertEqual(self.post(first, "apply").status_code, 303)
+        self.send("更新", 3, due_date="2026-12-11")
+        dates, = self.revisions()
+        self.assertEqual(set(dates["changes"]), {"due_at"})
+        self.send("更新", 4, owner_name="未登録の担当")
+        self.assertEqual(self.post(dates, "apply").status_code, 303)
+        self.assertEqual(self.row()["due_at"], "2026-12-10T15:00:00+00:00")
