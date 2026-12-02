@@ -54,11 +54,18 @@ class MinutesMatchTest(unittest.TestCase):
         self.assertEqual(TaskMatcher(tasks).suggestions(c), ["t1"])
         self.assertEqual(TaskMatcher([task("t2", "期限を確認する")]).suggestions(task("c", "進捗を確認する")), [])
 
+    def test_detailed_matching_descriptions_with_different_titles(self):
+        detail = "東西工場の保守契約更新について四月分の見積書を取引先へ送る"
+        matcher = TaskMatcher([task("t", "先方への返答", detail)])
+        self.assertEqual(matcher.suggestions(task("c", "見積確認", detail)), ["t"])
+        vague = TaskMatcher([task("t", "先方への返答", "確認する")])
+        self.assertEqual(vague.suggestions(task("c", "見積確認", "確認する")), [])
+
     def test_short_specific_titles_match_exactly(self):
         for title in ("請求書", "ＡＰＩ", "鍵"):
             with self.subTest(title=title):
                 self.assertEqual(TaskMatcher([task("t", title)]).suggestions(task("c", title)), ["t"])
-        for title in ("確認", "レビューする", "調査する", "検討", "対応します"):
+        for title in ("確認", "確認。", "レビューする", "調査する", "検討", "対応します"):
             with self.subTest(title=title):
                 self.assertEqual(TaskMatcher([task("t", title)]).suggestions(task("c", title)), [])
 

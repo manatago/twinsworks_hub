@@ -17,6 +17,7 @@ def dashboard_tasks():
 
 def _title_key(value):
     text = unicodedata.normalize("NFKC", value or "").casefold().strip()
+    text = text.strip("。、，,.!?！？「」『』（）()【】[]：:；;・ ").strip()
     if re.fullmatch(r"(?:確認|レビュー|調査|検討|対応|作業|実施|修正|更新|登録|整理|チェック)(?:する|します)?", text):
         return ""
     return text
@@ -38,9 +39,9 @@ def _terms(value):
     return terms
 
 
-def _similarity(a, b):
+def _similarity(a, b, minimum_shared=3):
     shared = len(a & b)
-    if shared < 3:
+    if shared < minimum_shared:
         return 0
     return 2 * shared / (len(a) + len(b))
 
@@ -68,7 +69,8 @@ class TaskMatcher:
             rank = max(1 if title_key and title_key == task_key else 0,
                        _similarity(title, task_title),
                        0.8 * _similarity(description, task_title),
-                       0.8 * _similarity(title, task_description))
+                       0.8 * _similarity(title, task_description),
+                       0.7 * _similarity(description, task_description, minimum_shared=8))
             if rank >= 0.48:
                 matches.append((rank, task_id))
         matches.sort(key=lambda pair: (-pair[0], pair[1]))
