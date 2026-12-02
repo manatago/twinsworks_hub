@@ -94,7 +94,7 @@ class MinutesMatchTest(unittest.TestCase):
         markup = dashboard._candidate_html(c, [], tasks, {"t1": 23, "t2": 31, "t3": 33}, "", TaskMatcher(tasks).suggestions(c))
         select = TargetSelect()
         select.feed(markup)
-        self.assertEqual(select.options, [("", None, False), ("t1", "追記の提案", False),
+        self.assertEqual(select.options, [("", None, False), ("new", None, False), ("t1", "追記の提案", False),
                                           ("t2", "その他のタスク", False)])
         self.assertIn("#23", markup)
         self.assertIn("追記の提案", markup)

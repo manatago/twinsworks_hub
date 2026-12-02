@@ -135,6 +135,17 @@ class MinutesRevisionsTest(unittest.TestCase):
         self.assertEqual(self.post(change, "apply").status_code, 303)
         self.assertEqual(services.tasks_get(task["id"])["title"], "確定時の題名")
 
+    def test_confirm_form_requires_explicit_destination(self):
+        self.send()
+        row = self.row()
+        path = "/candidates/" + row["id"]
+        form = dict(revision=row["revision"], action="confirmed", title=row["title"])
+        self.assertEqual(self.client.post(path, data=form).status_code, 400)
+        self.assertEqual(services.tasks_list(), [])
+        response = self.client.post(path, data=dict(form, target_id="new"), follow_redirects=False)
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(len(services.tasks_list()), 1)
+
     def test_stale_dismiss_preserves_proposal_until_refreshed(self):
         self.send()
         self.decide(self.row(), "confirmed")

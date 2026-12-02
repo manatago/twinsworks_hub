@@ -724,7 +724,8 @@ def _candidate_html(c, identities, all_tasks, numbers, selected_status, suggesti
         f'<label>期限<input type="date" name="due" value="{date}"></label>'
         f'<label>プロジェクト<input name="project" value="{esc(c["project"])}"></label>'
         f'{suggestion_html}'
-        f'<label>確定先<select name="target_id"><option value="">新規タスク</option>{target_options}</select></label>'
+        f'<label>確定先<select name="target_id"><option value="">選択してください</option>'
+        f'<option value="new">新規タスク</option>{target_options}</select></label>'
         '<div><button name="action" value="save">編集を保存</button> '
         '<button name="action" value="confirmed">確定</button> '
         '<button name="action" value="held">保留</button> '
@@ -739,9 +740,12 @@ def candidate_action(candidate_id: str, revision: int = Form(...), action: str =
                      project: str = Form(""), due: str = Form(""), target_id: str = Form(""),
                      filter_state: str = Form("")):
     try:
+        if action == "confirmed" and not target_id:
+            raise ValueError("新規タスクまたは追記先を選択してください。")
         with _writeable():
             services.candidates_decide(candidate_id, revision, action, title, description, owner or None,
-                                       project, f"{due}T00:00:00+09:00" if due else None, target_id)
+                                       project, f"{due}T00:00:00+09:00" if due else None,
+                                       None if target_id == "new" else target_id)
     except ValueError as exc:
         return _error(str(exc))
     suffix = "&status=" + filter_state if filter_state in CANDIDATE_STATES else ""
