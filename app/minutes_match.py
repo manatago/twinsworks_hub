@@ -20,9 +20,12 @@ def dashboard_tasks():
 def _title_key(value):
     text = unicodedata.normalize("NFKC", value or "").casefold().strip()
     text = text.strip("。、，,.!?！？「」『』（）()【】[]：:；;・ ").strip()
-    if GENERIC_ACTION.fullmatch(text):
-        return ""
-    return text
+    remainder, actions = GENERIC_ACTION.subn(" ", text)
+    words = re.findall(r"[^\W_]+", remainder)
+    connectors = {"と", "の", "を", "し", "して", "や", "及び", "および", "または"}
+    if actions:
+        words = [word for word in words if word not in connectors]
+    return text if words else ""
 
 
 def _terms(value):
