@@ -88,6 +88,24 @@ class MinutesTest(unittest.TestCase):
                         self.assertEqual(next(state.glob("invalid-outbox-*.json")).read_text(), original)
                         self.assertFalse(list(state.glob("review-*.json")))
 
+    def test_legacy_outbox_replays_before_new_scan_with_unused_extra_fields(self):
+        item = {"item_key": "old", "title": "準備", "description": "合意",
+                "due_date": "未定", "owner_name": ["複数人"]}
+        doc = {"id": "old", "title": "会議", "modified_time": "2026-12-01T12:00:00Z", "items": [item]}
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            saved = {"sync_version": 1, "processed": [doc], "review": "旧形式", "retry": []}
+            (state / "outbox.json").write_text(json.dumps(saved))
+            def extract(prompt, output):
+                self.assertEqual(json.loads(prompt[len(minutes.PROMPT):])["seen"], {"old": doc["modified_time"]})
+                output.write_text(json.dumps(dict(processed=[], review="", retry=[], has_changes=False, listed=True)))
+            with (patch.object(minutes, "STATE", state), patch.object(minutes, "extract", side_effect=extract) as scan,
+                  patch.object(minutes, "call_tool", return_value="id") as mcp):
+                minutes.main()
+                scan.assert_called_once()
+                self.assertEqual(mcp.call_args.args[1], dict(document_id="id", item_key="old", title="準備", description="合意"))
+                self.assertFalse((state / "outbox.json").exists())
+
     def test_external_endpoint_rejected_before_key_read(self):
         with patch.dict(minutes.os.environ, MINUTES_MCP_URL="https://example.org/mcp",
                         MINUTES_MCP_KEY_FILE="/missing"):

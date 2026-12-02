@@ -84,7 +84,7 @@ def call_tool(name, arguments):
     return value["id"]
 
 
-def validate_documents(documents):
+def validate_documents(documents, *, version=2):
     ids = set()
     for doc in documents:
         if doc["id"] in ids or not isinstance(doc.get("title"), str) or not doc["title"].strip():
@@ -99,13 +99,15 @@ def validate_documents(documents):
                 for k in ("item_key", "title", "description")
             ) or item["item_key"] in keys:
                 raise ValueError("候補の形式または識別子が不正")
+            keys.add(item["item_key"])
+            if version == 1:
+                continue
             owner = item.get("owner_name")
             if owner is not None and (not isinstance(owner, str) or not owner.strip()):
                 raise ValueError("担当は単独の名前で指定してください")
             due = item.get("due_date")
             if due is not None and (not isinstance(due, str) or date.fromisoformat(due).isoformat() != due):
                 raise ValueError("期限は YYYY-MM-DD の日付で指定してください")
-            keys.add(item["item_key"])
 
 
 def validate_revisions(documents):
@@ -172,9 +174,9 @@ def main(retry_on_startup=False):
         outbox = STATE / "outbox.json"
         if outbox.exists():
             saved_result = json.loads(outbox.read_text())
-            validate_documents(saved_result["processed"])
             version = saved_result.get("sync_version", 1)
             try:
+                validate_documents(saved_result["processed"], version=version)
                 if version >= 2:
                     validate_revisions(saved_result["processed"])
             except ValueError:
