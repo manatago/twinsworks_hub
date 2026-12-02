@@ -69,6 +69,11 @@ class MinutesMatchTest(unittest.TestCase):
             with self.subTest(title=title):
                 self.assertEqual(TaskMatcher([task("t", title)]).suggestions(task("c", title)), [])
 
+    def test_generic_target_title_is_not_partial_evidence(self):
+        matcher = TaskMatcher([task("t", "レビュー。")])
+        for candidate in (task("c", "請求書レビュー"), task("c", "請求先を決定", "レビューする")):
+            self.assertEqual(matcher.suggestions(candidate), [])
+
     def test_ambiguous_order_is_stable(self):
         c = task("c", "請求書の宛先を確認する")
         candidates = [task(i, c["title"]) for i in "dcba"]

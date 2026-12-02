@@ -25,7 +25,7 @@ def _title_key(value):
 
 def _terms(value):
     # 同じ議事録のURLや「確認する」のような共通の語尾だけで追記を提案しない。
-    text = unicodedata.normalize("NFKC", value or "").casefold()
+    text = _title_key(value)
     text = re.sub(r"https?://\S+", " ", text)
     text = re.sub(r"(?:について|を確認する|確認する|します|する)", " ", text)
     words = re.findall(r"[a-z0-9]+|[一-龥々ぁ-んァ-ヶー]+", text)
@@ -58,7 +58,7 @@ class TaskMatcher:
 
     def suggestions(self, candidate):
         title_key = _title_key(candidate["title"])
-        title = _terms(candidate["title"]) if title_key else set()
+        title = _terms(candidate["title"])
         description = _terms(candidate.get("description"))
         project = candidate.get("project")
         matches = []
