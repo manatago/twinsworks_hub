@@ -536,7 +536,7 @@ def _drive_revision(value):
     raise ValueError("議事録の更新日時にはタイムゾーンが必要です。")
 
 
-def candidates_propose(document_id, item_key, title, description="", owner_identity_id=None,
+def candidates_propose(document_id, item_key, title, description=None, owner_identity_id=None,
                        project="", due_at=None, owner_name=None, due_date=None, source_revision=None):
     auth.require_scope("tasks:write")
     if not item_key.strip() or not title.strip():
@@ -551,17 +551,20 @@ def candidates_propose(document_id, item_key, title, description="", owner_ident
             if parsed.utcoffset() is None:
                 parsed = _row(conn, "SELECT %s::timestamptz AS due_at", (due_at,))["due_at"]
             fields["due_at"] = parsed
-        values = {"title": title.strip(), "description": description, **fields}
+        values = {"title": title.strip(), **fields}
+        if description is not None:
+            values["description"] = description
         if project:
             values["project"] = project
         source = db.to_jsonable(values)
+        initial_source = {"description": "", **source}
         inserted = _row(conn, """INSERT INTO task_candidates
             (document_id,item_key,title,description,owner_identity_id,project,due_at,
              source_revision,reviewed_source,latest_source)
             VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
             ON CONFLICT (document_id,item_key) DO NOTHING RETURNING id,state""",
-            (document_id, item_key, title.strip(), description, fields.get("owner_identity_id"),
-             project, fields.get("due_at"), timestamp, Jsonb(source), Jsonb(source)))
+            (document_id, item_key, title.strip(), description or "", fields.get("owner_identity_id"),
+             project, fields.get("due_at"), timestamp, Jsonb(initial_source), Jsonb(initial_source)))
         if inserted:
             suggestions = suggested_task_ids(conn, title.strip(), description, project)
             conn.execute("UPDATE task_candidates SET suggested_task_ids=%s::uuid[] WHERE id=%s",

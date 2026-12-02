@@ -191,7 +191,7 @@ def ingestion_record_checkpoint(source: str,
 
 
 @mcp.tool(name="candidates.propose")
-def candidates_propose(document_id: str, item_key: str, title: str, description: str = "",
+def candidates_propose(document_id: str, item_key: str, title: str, description: str | None = None,
                        owner_identity_id: str | None = None, project: str = "",
                        due_at: str | None = None, owner_name: str | None = None,
                        due_date: str | None = None, source_revision: str | None = None) -> dict:

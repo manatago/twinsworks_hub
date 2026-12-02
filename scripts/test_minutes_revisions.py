@@ -123,6 +123,21 @@ class MinutesRevisionsTest(unittest.TestCase):
         self.assertEqual(self.post(current, "dismiss").status_code, 303)
         self.assertEqual(self.revisions(), [])
 
+    def test_omitted_description_is_preserved_and_explicit_empty_can_clear(self):
+        from app.mcp_server import candidates_propose
+        self.send()
+        self.decide(self.row(), "confirmed")
+        candidates_propose(self.doc, "stable", "訂正", source_revision="2026-12-02T12:00:00Z")
+        change, = self.revisions()
+        self.assertEqual(change["changes"], {"title": "訂正"})
+        self.assertEqual(self.post(change, "apply").status_code, 303)
+        task, = services.tasks_list()
+        self.assertEqual(task["description"], "説明")
+        candidates_propose(self.doc, "stable", "訂正", description="",
+                           source_revision="2026-12-03T12:00:00Z")
+        change, = self.revisions()
+        self.assertEqual(change["changes"], {"description": ""})
+
     def test_appended_task_keeps_title_and_description(self):
         other = services.tasks_create("別会議の作業", description="元の説明")
         self.send()
