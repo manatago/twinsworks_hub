@@ -65,7 +65,7 @@ class TaskMatcher:
             if project and task_project and project != task_project:
                 continue
             # 長い説明に偶然同じ語が出た場合は、タイトル同士より強い類似を求める。
-            rank = max(1 if title_key and title and title_key == task_key else 0,
+            rank = max(1 if title_key and title_key == task_key else 0,
                        _similarity(title, task_title),
                        0.8 * _similarity(description, task_title),
                        0.8 * _similarity(title, task_description))

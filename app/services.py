@@ -652,13 +652,14 @@ def candidate_revision_decide(candidate_id, revision, task_version, action):
         row = _row(conn, "SELECT * FROM task_candidates WHERE id=%s FOR UPDATE", (candidate_id,))
         if not row or row["revision"] != revision or not row["proposed_changes"]:
             raise ValueError("変更案が更新されています。一覧を開き直してください。")
+        if row["task_id"]:
+            task = _row(conn, "SELECT updated_at,status FROM tasks WHERE id=%s FOR UPDATE",
+                        (row["task_id"],))
+            if not task or db.to_jsonable(task["updated_at"]) != task_version:
+                raise ValueError("正式タスクが更新されています。一覧を開き直してください。")
         if action == "apply":
             values = {**_source_values(row), **row["proposed_changes"]}
             if row["task_id"]:
-                task = _row(conn, "SELECT updated_at,status FROM tasks WHERE id=%s FOR UPDATE",
-                            (row["task_id"],))
-                if not task or db.to_jsonable(task["updated_at"]) != task_version:
-                    raise ValueError("正式タスクが更新されています。一覧を開き直してください。")
                 if task["status"] == "archived":
                     raise ValueError("正式タスクはアーカイブ済みです。変更案を見直してください。")
                 if row["created_target"]:

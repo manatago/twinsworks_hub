@@ -110,6 +110,19 @@ class MinutesRevisionsTest(unittest.TestCase):
         task, = services.tasks_list()
         self.assertEqual((task["title"], task["status"]), ("翌日分", "in_progress"))
 
+    def test_stale_dismiss_preserves_proposal_until_refreshed(self):
+        self.send()
+        self.decide(self.row(), "confirmed")
+        task, = services.tasks_list()
+        self.send("変更案", 2)
+        first, = self.revisions()
+        services.tasks_update_status(task["id"], "in_progress")
+        self.assertEqual(self.post(first, "dismiss").status_code, 409)
+        current, = self.revisions()
+        self.assertEqual(current["changes"], first["changes"])
+        self.assertEqual(self.post(current, "dismiss").status_code, 303)
+        self.assertEqual(self.revisions(), [])
+
     def test_appended_task_keeps_title_and_description(self):
         other = services.tasks_create("別会議の作業", description="元の説明")
         self.send()

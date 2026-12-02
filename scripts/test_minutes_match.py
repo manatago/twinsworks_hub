@@ -55,7 +55,7 @@ class MinutesMatchTest(unittest.TestCase):
         self.assertEqual(TaskMatcher([task("t2", "期限を確認する")]).suggestions(task("c", "進捗を確認する")), [])
 
     def test_short_specific_titles_match_exactly(self):
-        for title in ("請求書", "ＡＰＩ"):
+        for title in ("請求書", "ＡＰＩ", "鍵"):
             with self.subTest(title=title):
                 self.assertEqual(TaskMatcher([task("t", title)]).suggestions(task("c", title)), ["t"])
         for title in ("確認", "レビューする", "調査する", "検討", "対応します"):
