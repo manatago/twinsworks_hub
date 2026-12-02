@@ -4,7 +4,13 @@
 設計: docs/mcp-tools.md
 """
 
+from datetime import datetime, timezone
+
+from psycopg.types.json import Jsonb
+
 from . import auth, db
+from .minutes_fields import JST, resolve_fields
+from .minutes_match import suggested_task_ids
 
 TASK_STATUSES = ("open", "in_progress", "done", "archived")
 TASK_PRIORITIES = ("low", "normal", "high")
@@ -513,20 +519,76 @@ def ingestion_record_checkpoint(source: str,
     return db.to_jsonable(row)
 
 
-def candidates_propose(document_id, item_key, title, description="", owner_identity_id=None,
-                       project="", due_at=None):
+def _source_values(row):
+    return db.to_jsonable({field: row[field] for field in
+                           ("title", "description", "owner_identity_id", "project", "due_at")})
+
+
+def _drive_revision(value):
+    if value is None:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+        if parsed.utcoffset() is not None:
+            return parsed.astimezone(timezone.utc)
+    except (ValueError, TypeError):
+        pass
+    raise ValueError("議事録の更新日時にはタイムゾーンが必要です。")
+
+
+def candidates_propose(document_id, item_key, title, description=None, owner_identity_id=None,
+                       project="", due_at=None, owner_name=None, due_date=None, source_revision=None):
     auth.require_scope("tasks:write")
     if not item_key.strip() or not title.strip():
         raise ValueError("候補の識別子とタイトルが必要です。")
+    timestamp = _drive_revision(source_revision)
     with db.connect() as conn:
-        conn.execute(
-            """INSERT INTO task_candidates
-               (document_id,item_key,title,description,owner_identity_id,project,due_at)
-               VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (document_id,item_key) DO NOTHING""",
-            (document_id, item_key, title.strip(), description, owner_identity_id, project, due_at),
-        )
-        return db.to_jsonable(_row(conn, "SELECT id,state FROM task_candidates "
-                                   "WHERE document_id=%s AND item_key=%s", (document_id, item_key)))
+        fields = resolve_fields(conn, owner_name, due_date)
+        if owner_identity_id:
+            fields["owner_identity_id"] = owner_identity_id
+        if due_at:
+            fields["due_at"] = _row(conn, "SELECT %s::timestamptz AS due_at", (due_at,))["due_at"]
+        values = {"title": title.strip(), **fields}
+        if description is not None:
+            values["description"] = description
+        if project:
+            values["project"] = project
+        source = db.to_jsonable(values)
+        initial_source = {"description": "", **source}
+        inserted = _row(conn, """INSERT INTO task_candidates
+            (document_id,item_key,title,description,owner_identity_id,project,due_at,
+             source_revision,reviewed_source,latest_source)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+            ON CONFLICT (document_id,item_key) DO NOTHING RETURNING id,state""",
+            (document_id, item_key, title.strip(), description or "", fields.get("owner_identity_id"),
+             project, fields.get("due_at"), timestamp, Jsonb(initial_source), Jsonb(initial_source)))
+        if inserted:
+            suggestions = suggested_task_ids(conn, title.strip(), description, project)
+            conn.execute("UPDATE task_candidates SET suggested_task_ids=%s::uuid[] WHERE id=%s",
+                         (suggestions, inserted["id"]))
+            return db.to_jsonable(inserted)
+        row = _row(conn, "SELECT * FROM task_candidates WHERE document_id=%s AND item_key=%s "
+                   "FOR UPDATE", (document_id, item_key))
+        if timestamp and (not row["source_revision"] or timestamp > row["source_revision"]):
+            # Pre-migration rows have no source snapshot. Their current human-reviewed values
+            # are the conservative baseline; a new source can only propose differences.
+            baseline = row["reviewed_source"] or _source_values(row)
+            latest = {**(row["latest_source"] or baseline), **source}
+            target = row
+            if row["created_target"] and row["task_id"]:
+                target = _row(conn, "SELECT * FROM tasks WHERE id=%s FOR SHARE", (row["task_id"],))
+            current = _source_values(target)
+            changes = {k: v for k, v in latest.items()
+                       if baseline.get(k) != v and current.get(k) != v}
+            reviewed = {key: baseline.get(key) if key in changes else value
+                        for key, value in latest.items()}
+            conn.execute("""UPDATE task_candidates SET source_revision=%s, reviewed_source=%s,
+                    latest_source=%s, proposed_changes=%s,
+                    revision=revision+CASE WHEN proposed_changes <> %s THEN 1 ELSE 0 END
+                    WHERE id=%s""",
+                    (timestamp, Jsonb(reviewed), Jsonb(latest),
+                     Jsonb(changes), Jsonb(changes), row["id"]))
+        return db.to_jsonable({"id": row["id"], "state": row["state"]})
 
 
 def candidates_list():
@@ -564,6 +626,80 @@ def candidates_decide(candidate_id, revision, action, title, description, owner,
             conn.execute("INSERT INTO task_documents VALUES (%s,%s) ON CONFLICT DO NOTHING",
                          (task_id, row["document_id"]))
         conn.execute("""UPDATE task_candidates SET state=%s,title=%s,description=%s,
-                     owner_identity_id=%s,project=%s,due_at=%s,task_id=%s,revision=revision+1
+                     owner_identity_id=%s,project=%s,due_at=%s,task_id=%s,created_target=%s,
+                     suggested_task_ids=%s::uuid[],revision=revision+1
                      WHERE id=%s""",
-                     (state, title.strip(), description, owner, project, due_at, task_id, candidate_id))
+                     (state, title.strip(), description, owner, project, due_at, task_id,
+                      state == "confirmed" and not target_id,
+                      suggested_task_ids(conn, title.strip(), description, project)
+                      if state != "confirmed" else row["suggested_task_ids"], candidate_id))
+
+
+def candidate_revisions_list():
+    auth.require_scope("tasks:read")
+    with db.connect() as conn:
+        return db.to_jsonable(_rows(conn, """SELECT c.id,c.title,c.description,c.owner_identity_id,
+            c.project,c.due_at,c.revision,c.created_target,c.state,c.task_id,c.source_revision,
+            c.proposed_changes AS changes,d.locator,d.title AS document_title,
+            t.updated_at AS task_version,t.title AS task_title,t.description AS task_description,
+            t.owner_identity_id AS task_owner_identity_id,t.due_at AS task_due_at,
+            t.project AS task_project,t.status AS task_status
+            FROM task_candidates c JOIN documents d ON d.id=c.document_id
+            LEFT JOIN tasks t ON t.id=c.task_id
+            WHERE c.proposed_changes <> '{}'::jsonb ORDER BY c.source_revision DESC,c.id"""))
+
+
+def candidate_revision_decide(candidate_id, revision, task_version, action):
+    auth.require_scope("tasks:write")
+    if action not in ("apply", "dismiss"):
+        raise ValueError("操作を確認してください。")
+    with db.connect() as conn:
+        row = _row(conn, "SELECT * FROM task_candidates WHERE id=%s FOR UPDATE", (candidate_id,))
+        if not row or row["revision"] != revision or not row["proposed_changes"]:
+            raise ValueError("変更案が更新されています。一覧を開き直してください。")
+        if row["task_id"]:
+            task = _row(conn, "SELECT updated_at,status FROM tasks WHERE id=%s FOR UPDATE",
+                        (row["task_id"],))
+            if not task or db.to_jsonable(task["updated_at"]) != task_version:
+                raise ValueError("正式タスクが更新されています。一覧を開き直してください。")
+        if action == "apply":
+            values = {**_source_values(row), **row["proposed_changes"]}
+            if row["task_id"]:
+                if task["status"] == "archived":
+                    raise ValueError("正式タスクはアーカイブ済みです。変更案を見直してください。")
+                if row["created_target"]:
+                    # Keys come only from the fixed field list accepted by candidates_propose.
+                    patch = row["proposed_changes"]
+                    keys = [key for key in _source_values(row) if key in patch]
+                    assignments = ", ".join(f"{key}=%s" for key in keys)
+                    conn.execute(f"UPDATE tasks SET {assignments}, updated_at=now() WHERE id=%s",
+                                 tuple(patch[key] for key in keys) + (row["task_id"],))
+                else:
+                    note = _revision_note(conn, row)
+                    conn.execute("""UPDATE tasks SET description=concat_ws(E'\\n\\n',
+                            NULLIF(description,''), %s::text), updated_at=now() WHERE id=%s""",
+                                 (note, row["task_id"]))
+            suggestions = suggested_task_ids(conn, values["title"], values["description"], values["project"])
+            conn.execute("""UPDATE task_candidates SET title=%s,description=%s,owner_identity_id=%s,
+                        project=%s,due_at=%s,suggested_task_ids=%s::uuid[] WHERE id=%s""",
+                         (values["title"], values["description"], values["owner_identity_id"],
+                          values["project"], values["due_at"], suggestions, candidate_id))
+        conn.execute("""UPDATE task_candidates SET reviewed_source=latest_source,
+                    proposed_changes='{}'::jsonb, revision=revision+1 WHERE id=%s""", (candidate_id,))
+
+
+REVISION_FIELDS = {"title": "タイトル", "description": "説明", "owner_identity_id": "担当",
+                   "project": "案件", "due_at": "期限"}
+
+
+def _revision_note(conn, row):
+    lines = [f"【議事録による訂正】{row['title']}"]
+    for field, label in REVISION_FIELDS.items():
+        if field in row["proposed_changes"]:
+            value = row["proposed_changes"][field]
+            if field == "owner_identity_id" and value:
+                value = _row(conn, "SELECT name FROM identities WHERE id=%s", (value,))["name"]
+            elif field == "due_at" and value:
+                value = datetime.fromisoformat(value).astimezone(JST).strftime("%Y-%m-%d %H:%M")
+            lines.append(f"{label}：{value or '未設定'}")
+    return "\n".join(lines)
