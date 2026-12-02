@@ -113,7 +113,7 @@ def _due_label(task: dict, today) -> str:
 
 def _ops_html(task: dict, number: int, identities: list, all_tasks: list,
               numbers: dict, tab: str) -> str:
-    """タスクカード下部の操作フォーム（状態変更・編集・統合）。"""
+    """タスク詳細内の操作フォーム（状態変更・編集・統合）。"""
     tid = task["id"]
     status_opts = "".join(
         f'<option value="{s}"{" selected" if s == task["status"] else ""}>'
@@ -216,9 +216,10 @@ def _task_html(task: dict, number: int, owners: dict, today,
     desc_html = f'<p class="desc">{html.escape(desc)}</p>' if desc else ""
     done_cls = " done" if status == "done" else ""
     return (
-        f'<div class="task{done_cls}">'
-        f'<div class="top"><h3><span class="tnum">{number}</span>'
-        f"{html.escape(task['title'])}</h3>{badge}</div>"
+        f'<details class="task{done_cls}">'
+        f'<summary><span class="row-title"><span class="tnum">{number}</span>'
+        f"{html.escape(task['title'])}</span>{badge}</summary>"
+        f'<div class="task-detail"><strong>{html.escape(task["title"])}</strong>'
         f'<div class="meta"><span>担当：{owner}</span>'
         f"<span>{_due_label(task, today)}</span>"
         f"<span>由来：{source}</span>"
@@ -226,7 +227,7 @@ def _task_html(task: dict, number: int, owners: dict, today,
         f"<span>優先度：{priority}</span></div>"
         f"{desc_html}"
         f"{_ops_html(task, number, identities, all_tasks, numbers, tab)}"
-        "</div>"
+        "</div></details>"
     )
 
 
@@ -316,10 +317,18 @@ _PAGE = """<!DOCTYPE html>
   .btn-primary {{ background:#111827; color:#fff; }}
   .filters {{ display:flex; gap:8px; flex-wrap:wrap; align-items:center; }}
   .filters select {{ width:auto; }}
-  .task {{ border:1px solid var(--line); border-radius:10px; padding:12px 14px; margin-bottom:10px; background:#fff; }}
-  .task.done {{ opacity:.65; }}
-  .task .top {{ display:flex; justify-content:space-between; gap:10px; align-items:flex-start; }}
-  .task h3 {{ margin:0; font-size:15px; }}
+  .task {{ border-bottom:1px solid var(--line); }}
+  .task > summary {{ display:flex; gap:.6rem; align-items:center; min-height:44px; padding:6px 4px; cursor:pointer; list-style:none; }}
+  .task > summary::-webkit-details-marker {{ display:none; }}
+  .task > summary::before {{ content:""; width:7px; height:7px; flex:none; border:solid currentColor;
+    border-width:0 1.5px 1.5px 0; transform:rotate(-45deg); margin:0 4px; }}
+  .task[open] > summary::before {{ transform:rotate(45deg); }}
+  .task > summary:hover {{ background:#f3f4f6; }}
+  .task > summary:focus-visible {{ outline:2px solid var(--open); outline-offset:-2px; }}
+  .row-title {{ flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-weight:600; }}
+  .task.done .row-title {{ color:var(--muted); }}
+  .task-detail {{ padding:8px 12px 16px; overflow-wrap:anywhere; }}
+  .task-detail select, .task-detail input, .task-detail textarea {{ max-width:100%; }}
   .tnum {{ display:inline-block; min-width:26px; text-align:center; background:#eef2ff; color:#3730a3; border-radius:6px; padding:1px 6px; margin-right:8px; font-size:13px; font-weight:700; }}
   .task .meta {{ font-size:12px; color:var(--muted); margin-top:4px; display:flex; gap:12px; flex-wrap:wrap; }}
   .task .desc {{ font-size:13px; margin:8px 0 0; white-space:pre-wrap; }}
@@ -713,8 +722,8 @@ def _candidate_html(c, identities, all_tasks, numbers, selected_status, suggesti
     source = (f'<a href="{esc(link)}">元の議事録</a>' if link.startswith("https://")
               else esc(link))
     return (
-        f'<article class="task"><div class="top"><h3>{esc(c["title"])}</h3>'
-        f'<span class="badge st-open">{CANDIDATE_STATES[c["state"]]}</span></div>{source}'
+        f'<details class="task"><summary><span class="row-title">{esc(c["title"])}</span>'
+        f'<span class="badge st-open">{CANDIDATE_STATES[c["state"]]}</span></summary><div class="task-detail">{source}'
         f'<div class="ops"><form class="edit" method="post" action="/candidates/{c["id"]}">'
         f'<input type="hidden" name="revision" value="{c["revision"]}">'
         f'<input type="hidden" name="filter_state" value="{esc(selected_status or "")}">'
@@ -730,7 +739,7 @@ def _candidate_html(c, identities, all_tasks, numbers, selected_status, suggesti
         '<button name="action" value="confirmed">確定</button> '
         '<button name="action" value="held">保留</button> '
         '<button name="action" value="pending">確認待ちに戻す</button> '
-        '<button name="action" value="dismissed">見送り</button></div></form></div></article>'
+        '<button name="action" value="dismissed">見送り</button></div></form></div></div></details>'
     )
 
 
