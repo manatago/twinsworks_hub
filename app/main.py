@@ -81,7 +81,10 @@ def health():
 # ダッシュボード（人間用）が / を担う
 from .dashboard import router as dashboard_router  # noqa: E402
 
+from .minutes_revisions import router as revisions_router  # noqa: E402
+
 app.include_router(dashboard_router)
+app.include_router(revisions_router)
 
 
 # Research サマリーの静的配信。
