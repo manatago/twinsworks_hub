@@ -21,7 +21,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Form
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from . import auth, services
+from . import auth, minutes_match, services
 
 JST = timezone(timedelta(hours=9))
 READ_SCOPES = ["tasks:read", "identities:read", "documents:read"]
@@ -401,7 +401,7 @@ def dashboard(tab: str | None = None, status: str | None = None,
     now = datetime.now(timezone.utc)
     today = now.astimezone(JST).date()
     with _readonly():
-        all_tasks = services.tasks_list(limit=500)
+        all_tasks = minutes_match.dashboard_tasks()
         identities = services.identities_list()
         candidates = services.candidates_list() if tab == "candidates" else []
     owners = {i["id"]: i["name"] for i in identities}
@@ -440,6 +440,7 @@ def dashboard(tab: str | None = None, status: str | None = None,
     done_count = sum(1 for t in all_tasks if t["status"] in DONE_STATUSES)
     tabs_html = (
         f'<a class="tab{" active" if tab == "candidates" else ""}" href="/?tab=candidates">確定前</a>'
+        '<a class="tab" href="/candidate-revisions">変更案</a>'
         f'<a class="tab{" active" if tab == "active" else ""}" href="/?tab=active">未完了（{active_count}）</a>'
         f'<a class="tab{" active" if tab == "done" else ""}" href="/?tab=done">完了（{done_count}）</a>'
     )
@@ -475,8 +476,22 @@ def dashboard(tab: str | None = None, status: str | None = None,
         tab_statuses = tuple(labels)
         project_rows = candidates
         visible_states = {status} if status in labels else {"pending", "held"}
+        matcher = minutes_match.TaskMatcher(all_tasks)
+        eligible = {task["id"]: task for task in all_tasks if task["status"] != "archived"}
+
+        def suggestions(candidate):
+            saved = candidate.get("suggested_task_ids")
+            if saved is None:
+                return matcher.suggestions(candidate)
+            return [
+                task_id for task_id in saved if task_id in eligible
+                and (not candidate["project"] or not eligible[task_id]["project"]
+                     or candidate["project"] == eligible[task_id]["project"])
+            ]
+
         tasks_html = "".join(
-            _candidate_html(c, identities, all_tasks, numbers, status if status in labels else "")
+            _candidate_html(c, identities, all_tasks, numbers, status if status in labels else "",
+                            suggestions(c))
             for c in candidates if c["state"] in visible_states
             and (not owner or owners.get(c["owner_identity_id"]) == owner)
             and (not project or c["project"] == project)
@@ -675,10 +690,21 @@ def task_split(task_id: str, revision: str = Form(...), remaining: str = Form(""
 CANDIDATE_STATES = {"pending": "確認待ち", "held": "保留", "dismissed": "見送り"}
 
 
-def _candidate_html(c, identities, all_tasks, numbers, selected_status):
+def _candidate_html(c, identities, all_tasks, numbers, selected_status, suggestions):
     esc = html.escape
-    target_options = _options([t["id"] for t in all_tasks if t["status"] != "archived"], "",
-                              {t["id"]: f'#{numbers[t["id"]]} {t["title"]}' for t in all_tasks})
+    labels = {t["id"]: f'#{numbers[t["id"]]} {t["title"]}'
+              for t in all_tasks if t["status"] != "archived"}
+    target_options = _options(labels, "", labels)
+    suggestion_html = ""
+    if suggestions:
+        suggested_labels = [labels[task_id] for task_id in suggestions]
+        suggestion_html = f'<p>追記の提案：{esc("、".join(suggested_labels))}</p>'
+        remaining_ids = [task_id for task_id in labels if task_id not in suggestions]
+        target_options = (
+            '<optgroup label="追記の提案">' + _options(suggestions, "", labels) + '</optgroup>'
+            + ('<optgroup label="その他のタスク">' + _options(remaining_ids, "", labels)
+               + '</optgroup>' if remaining_ids else '')
+        )
     owner_options = _options([i["id"] for i in identities], c["owner_identity_id"],
                              {i["id"]: i["name"] for i in identities})
     due = _parse_dt(c["due_at"])
@@ -697,6 +723,7 @@ def _candidate_html(c, identities, all_tasks, numbers, selected_status):
         f'<label>担当<select name="owner"><option value="">未定</option>{owner_options}</select></label>'
         f'<label>期限<input type="date" name="due" value="{date}"></label>'
         f'<label>プロジェクト<input name="project" value="{esc(c["project"])}"></label>'
+        f'{suggestion_html}'
         f'<label>確定先<select name="target_id"><option value="">新規タスク</option>{target_options}</select></label>'
         '<div><button name="action" value="save">編集を保存</button> '
         '<button name="action" value="confirmed">確定</button> '
