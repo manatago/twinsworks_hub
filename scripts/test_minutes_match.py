@@ -70,6 +70,7 @@ class MinutesMatchTest(unittest.TestCase):
                 self.assertEqual(TaskMatcher([task("t", title)]).suggestions(task("c", title)), [])
 
     def test_generic_target_title_is_not_partial_evidence(self):
+        self.assertEqual(TaskMatcher([task("t", "図面レビュー")]).suggestions(task("c", "契約レビュー")), [])
         matcher = TaskMatcher([task("t", "レビュー。")])
         for candidate in (task("c", "請求書レビュー"), task("c", "請求先を決定", "レビューする")):
             self.assertEqual(matcher.suggestions(candidate), [])

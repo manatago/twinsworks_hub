@@ -4,6 +4,8 @@ import unicodedata
 
 from . import auth, db
 
+GENERIC_ACTION = re.compile(r"(?:確認|レビュー|調査|検討|対応|作業|実施|修正|更新|登録|整理|チェック)(?:する|します)?")
+
 
 def dashboard_tasks():
     """台帳番号と同じ順序で全件を返し、MCP のページ上限と分離する。"""
@@ -18,7 +20,7 @@ def dashboard_tasks():
 def _title_key(value):
     text = unicodedata.normalize("NFKC", value or "").casefold().strip()
     text = text.strip("。、，,.!?！？「」『』（）()【】[]：:；;・ ").strip()
-    if re.fullmatch(r"(?:確認|レビュー|調査|検討|対応|作業|実施|修正|更新|登録|整理|チェック)(?:する|します)?", text):
+    if GENERIC_ACTION.fullmatch(text):
         return ""
     return text
 
@@ -27,7 +29,8 @@ def _terms(value):
     # 同じ議事録のURLや「確認する」のような共通の語尾だけで追記を提案しない。
     text = _title_key(value)
     text = re.sub(r"https?://\S+", " ", text)
-    text = re.sub(r"(?:について|を確認する|確認する|します|する)", " ", text)
+    text = GENERIC_ACTION.sub(" ", text)
+    text = re.sub(r"(?:について|します|する)", " ", text)
     words = re.findall(r"[a-z0-9]+|[一-龥々ぁ-んァ-ヶー]+", text)
     terms = set()
     for word in words:
