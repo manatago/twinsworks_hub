@@ -1,6 +1,8 @@
 """隔離した状態ディレクトリと模擬 MCP 応答で復旧経路を検証する。"""
 import io
 import json
+import sqlite3
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,6 +12,54 @@ import review_meeting_minutes as minutes
 
 
 class MinutesTest(unittest.TestCase):
+    def test_explicit_fields_and_drive_revision_are_published(self):
+        item = {"item_key": "prepare", "title": "準備", "description": "担当と期限の根拠",
+                "owner_name": "新谷昌彦", "due_date": "2026-12-04"}
+        doc = {"id": "drive-id", "title": "議事録", "modified_time": "2026-12-02T00:00:00Z",
+               "items": [item]}
+        with patch.object(minutes, "call_tool", return_value="id") as mcp:
+            minutes.validate_documents([doc])
+            minutes.publish([doc], version=2)
+            self.assertEqual(mcp.call_args.args, ("candidates.propose", dict(item, document_id="id",
+                                  source_revision=doc["modified_time"])))
+            doc["items"] = [{"item_key": "old", "title": "旧形式", "description": "旧記録"}]
+            minutes.publish([doc], version=1)
+            self.assertEqual(mcp.call_args.args[1], dict(doc["items"][0], document_id="id"))
+
+    def test_reject_unstructured_or_impossible_fields(self):
+        for field, bad in [("due_date", "2026-02-31"), ("due_date", "20261201"),
+                           ("due_date", "火曜日"), ("owner_name", ["新谷", "田子森"])]:
+            item = {"item_key": "k", "title": "t", "description": "d", field: bad}
+            with self.subTest(field=field, bad=bad), self.assertRaises(ValueError):
+                minutes.validate_documents([{"id": "drive", "title": "meeting", "items": [item]}])
+
+    def test_resolve_meeting_fields_without_guessing_owner(self):
+        with patch.object(sys, "path", [str(minutes.ROOT), *sys.path]):
+            from app.minutes_fields import resolve_fields
+        with sqlite3.connect(":memory:") as conn:
+            conn.row_factory = sqlite3.Row
+            conn.executescript("""
+                CREATE TABLE identities(id TEXT, name TEXT, status TEXT);
+                CREATE TABLE identity_handles(identity_id TEXT, handle TEXT);
+                INSERT INTO identities VALUES ('one','新谷','active'),
+                    ('two','manatago（田子森）','active'),('old','廃止','inactive');
+                INSERT INTO identity_handles VALUES ('two','湯山弘'),('two','共通名'),
+                    ('one','共通名'),('old','無効');
+            """)
+            class Query:
+                def execute(self, sql, args):
+                    return conn.execute(sql.replace("%s", "?"), args)
+            query = Query()
+            fields = resolve_fields(query, "湯山弘", "2028-02-29")
+            self.assertEqual(fields["owner_identity_id"], "two")
+            self.assertEqual(fields["due_at"].isoformat(), "2028-02-29T00:00:00+09:00")
+            for owner in ("manatago", "manatago（田子森）"):
+                self.assertEqual(resolve_fields(query, owner), {"owner_identity_id": "two"})
+            for owner in ("共通名", "無効", "未知", "新谷・湯山", None):
+                self.assertEqual(resolve_fields(query, owner), {})
+            with self.assertRaises(ValueError):
+                resolve_fields(query, due_date="2027-02-29")
+
     def test_external_endpoint_rejected_before_key_read(self):
         with patch.dict(minutes.os.environ, MINUTES_MCP_URL="https://example.org/mcp",
                         MINUTES_MCP_KEY_FILE="/missing"):
@@ -62,10 +112,15 @@ class MinutesTest(unittest.TestCase):
                     minutes.main()
                 self.assertEqual(publish.call_count, 2)
                 result["review"] = "既存項目の期限変更を確認"
+                # A notification alone must not suppress the server-side proposal.
+                with self.assertRaises(ValueError):
+                    minutes.main()
+                doc["items"] = [dict(item, due_date="2026-12-04")]
                 minutes.main()
                 self.assertEqual(prompts[-1]["seen"], {"legacy": "v1"})
                 self.assertIn(result["review"], (state / "inbox.md").read_text())
-                self.assertEqual(publish.call_count, 3)
+                self.assertEqual(publish.call_count, 4)
+                self.assertEqual(publish.call_args.args[1]["source_revision"], "v2")
 
     def test_resume_and_updated_document(self):
         docs = set()
