@@ -12,7 +12,7 @@ from . import auth, db
 from .minutes_fields import JST, resolve_fields
 from .minutes_match import suggested_task_ids
 
-TASK_STATUSES = ("open", "in_progress", "done", "archived")
+TASK_STATUSES = ("open", "in_progress", "done", "archived", "excluded")
 TASK_PRIORITIES = ("low", "normal", "high")
 
 _TASK_COLUMNS = (
@@ -614,7 +614,7 @@ def candidates_decide(candidate_id, revision, action, title, description, owner,
             if target_id:
                 target = _row(conn, """UPDATE tasks SET description=concat_ws(E'\\n\\n',
                     NULLIF(description,''), %s::text), updated_at=now()
-                    WHERE id=%s AND status <> 'archived' RETURNING id""",
+                    WHERE id=%s AND status NOT IN ('archived','excluded') RETURNING id""",
                     (title.strip() + ("\n" + description if description else ""), target_id))
                 if not target:
                     raise ValueError("追記先のタスクを確認してください。")
