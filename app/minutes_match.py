@@ -15,6 +15,13 @@ def dashboard_tasks():
     return db.to_jsonable(rows)
 
 
+def _title_key(value):
+    text = unicodedata.normalize("NFKC", value or "").casefold().strip()
+    if re.fullmatch(r"(?:確認|レビュー|調査|検討|対応|作業|実施|修正|更新|登録|整理|チェック)(?:する|します)?", text):
+        return ""
+    return text
+
+
 def _terms(value):
     # 同じ議事録のURLや「確認する」のような共通の語尾だけで追記を提案しない。
     text = unicodedata.normalize("NFKC", value or "").casefold()
@@ -43,21 +50,23 @@ class TaskMatcher:
 
     def __init__(self, tasks):
         self.records = [
-            (task["id"], task.get("project") or "", _terms(task["title"]),
+            (task["id"], task.get("project") or "", _title_key(task["title"]), _terms(task["title"]),
              _terms(task.get("description")))
             for task in tasks if task["status"] != "archived"
         ]
 
     def suggestions(self, candidate):
-        title = _terms(candidate["title"])
+        title_key = _title_key(candidate["title"])
+        title = _terms(candidate["title"]) if title_key else set()
         description = _terms(candidate.get("description"))
         project = candidate.get("project")
         matches = []
-        for task_id, task_project, task_title, task_description in self.records:
+        for task_id, task_project, task_key, task_title, task_description in self.records:
             if project and task_project and project != task_project:
                 continue
             # 長い説明に偶然同じ語が出た場合は、タイトル同士より強い類似を求める。
-            rank = max(_similarity(title, task_title),
+            rank = max(1 if title_key and title and title_key == task_key else 0,
+                       _similarity(title, task_title),
                        0.8 * _similarity(description, task_title),
                        0.8 * _similarity(title, task_description))
             if rank >= 0.48:
