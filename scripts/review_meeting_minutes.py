@@ -25,7 +25,7 @@ PROMPT = """Google Drive コネクタで共有フォルダ 1INlk-g9LT3mbUnjtC98U
 外部への書き込みや送信は行わない。承認は本人の明示指示で別途受ける。
 出力は JSON オブジェクトのみ。listed は全ページ列挙成功の真偽、processed は本文確認済みの新規・更新分の
 配列（各要素は id、Drive のタイムゾーン付き ISO 日時 modified_time、文書の title、items 配列）。items には新規候補と、更新前と比べて内容が変わった既存項目を入れる。
-各要素に item_key、title、description の文字列を入れる。description には担当・期限を裏付ける発言を含める。
+各項目に kind（新規は "new"、既存項目の変更は "changed"）、item_key、title、description の文字列を入れる。description には担当・期限を裏付ける発言を含める。
 担当が一人に明示された場合だけ owner_name に会議での名前を、期限が一日に確定した場合だけ due_date に日本時間の日付（YYYY-MM-DD）を入れる。
 複数人や不明の担当、曖昧な期限の欄は省略し、手動確認用に発言を説明に残す。
 item_key は作業を表す固定識別子。並び順や更新日時は使わず、過去の同じ文書の同一作業には同じキーを使う。
@@ -208,12 +208,17 @@ def main(retry_on_startup=False):
             if not isinstance(changes, bool) or ((changes or any(doc["items"] for doc in processed))
                                                  and not review.strip()):
                 raise ValueError("新規候補または変更点の確認内容が必要です")
-            if changes:
-                known = {(doc["id"], item["item_key"]) for run in history
-                         for doc in run["processed"] for item in doc["items"]}
-                if not any((doc["id"], item["item_key"]) in known
-                           for doc in processed for item in doc["items"]):
-                    raise ValueError("既存候補の変更には、元の文書ID・項目キーが必要です")
+            known = {(doc["id"], item["item_key"]) for run in history
+                     for doc in run["processed"] for item in doc["items"]}
+            found_change = False
+            for doc in processed:
+                for item in doc["items"]:
+                    existing = (doc["id"], item["item_key"]) in known
+                    if item.get("kind") != ("changed" if existing else "new"):
+                        raise ValueError("項目の新規・変更区分と元の文書ID・項目キーが一致しません")
+                    found_change |= existing
+            if found_change != changes:
+                raise ValueError("変更の有無と項目ごとの判定が一致しません")
             result["sync_version"] = 2
             if processed or review or retry:
                 output.write_text(json.dumps(result, ensure_ascii=False, indent=2))

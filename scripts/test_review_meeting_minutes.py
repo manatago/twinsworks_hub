@@ -118,7 +118,7 @@ class MinutesTest(unittest.TestCase):
             doc = {"id": "legacy", "modified_time": "2026-12-01T12:00:00Z"}
             legacy = {"processed": [doc.copy()], "review": "legacy-only-review", "retry": []}
             (state / "review-20261201T000000Z.json").write_text(json.dumps(legacy))
-            item = {"item_key": "prepare", "title": "準備", "description": "合意"}
+            item = {"item_key": "prepare", "title": "準備", "description": "合意", "kind": "new"}
             doc.update(title="議事録", items=[item])
             result = {"listed": True, "processed": [doc], "review": "準備", "retry": [],
                       "has_changes": False}
@@ -143,7 +143,12 @@ class MinutesTest(unittest.TestCase):
                 # A notification alone must not suppress the server-side proposal.
                 with self.assertRaises(ValueError):
                     minutes.main()
-                doc["items"] = [dict(item, due_date="2026-12-04")]
+                changed = dict(item, kind="changed", due_date="2026-12-04")
+                doc["items"] = [changed, dict(changed, item_key="unexpected-key")]
+                with self.assertRaises(ValueError):
+                    minutes.main()
+                self.assertEqual(publish.call_count, 2)
+                doc["items"] = [changed]
                 minutes.main()
                 self.assertEqual(prompts[-1]["seen"], {"legacy": "2026-12-01T12:00:00Z"})
                 self.assertIn(result["review"], (state / "inbox.md").read_text())
@@ -154,7 +159,7 @@ class MinutesTest(unittest.TestCase):
         docs = set()
         candidates = set()
         failed = False
-        items = [{"item_key": key, "title": key, "description": "会議で合意"}
+        items = [{"item_key": key, "title": key, "description": "会議で合意", "kind": "new"}
                  for key in ("first", "second")]
         doc = {"id": "drive-file", "modified_time": "2026-12-01T12:00:00Z", "title": "会議", "items": items}
 
@@ -201,7 +206,7 @@ class MinutesTest(unittest.TestCase):
                 self.assertEqual(extraction.call_count, 1)
                 self.assertEqual(len(candidates), 2)
                 doc["modified_time"] = "2026-12-02T12:00:00+09:00"
-                items.append({"item_key": "third", "title": "追加", "description": "合意"})
+                doc["items"] = [{"item_key": "third", "title": "追加", "description": "合意", "kind": "new"}]
                 minutes.main()
                 self.assertEqual(extraction.call_count, 2)
                 self.assertIn("2026-12-01T12:00:00Z", extraction.call_args.kwargs["input"])
