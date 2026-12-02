@@ -577,7 +577,10 @@ def candidates_propose(document_id, item_key, title, description=None, owner_ide
             # are the conservative baseline; a new source can only propose differences.
             baseline = row["reviewed_source"] or _source_values(row)
             latest = {**(row["latest_source"] or baseline), **source}
-            current = _source_values(row)
+            target = row
+            if row["created_target"] and row["task_id"]:
+                target = _row(conn, "SELECT * FROM tasks WHERE id=%s FOR SHARE", (row["task_id"],))
+            current = _source_values(target)
             changes = {k: v for k, v in latest.items()
                        if baseline.get(k) != v and current.get(k) != v}
             reviewed = {key: baseline.get(key) if key in changes else value
