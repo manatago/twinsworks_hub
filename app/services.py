@@ -12,7 +12,7 @@ from . import auth, db
 from .minutes_fields import JST, resolve_fields
 from .minutes_match import suggested_task_ids
 
-TASK_STATUSES = ("open", "in_progress", "done", "archived")
+TASK_STATUSES = ("open", "in_progress", "done", "archived", "excluded")
 TASK_PRIORITIES = ("low", "normal", "high")
 
 _TASK_COLUMNS = (
@@ -247,18 +247,17 @@ def tasks_merge(source_task_id: str, target_task_id: str) -> dict:
     if source_task_id == target_task_id:
         raise ValueError("cannot merge a task into itself")
     with db.connect() as conn:
-        source = _row(
-            conn, f"SELECT {_TASK_COLUMNS} FROM tasks WHERE id = %s",
-            (source_task_id,),
-        )
+        rows = _rows(conn, f"SELECT {_TASK_COLUMNS}, id = %s AS is_source FROM tasks "
+                           "WHERE id IN (%s, %s) ORDER BY id FOR UPDATE",
+                     (source_task_id, source_task_id, target_task_id))
+        pair = {row["is_source"]: row for row in rows}
+        source, target = pair.get(True), pair.get(False)
         if source is None:
             raise ValueError(f"task not found: {source_task_id}")
-        target = _row(
-            conn, f"SELECT {_TASK_COLUMNS} FROM tasks WHERE id = %s",
-            (target_task_id,),
-        )
         if target is None:
             raise ValueError(f"task not found: {target_task_id}")
+        if target["status"] in ("archived", "excluded"):
+            raise ValueError("除外・アーカイブ済みのタスクには統合できません。")
         if source["status"] == "archived":
             raise ValueError("source task is already archived")
         source_no = _ledger_number(conn, source_task_id)
@@ -614,7 +613,7 @@ def candidates_decide(candidate_id, revision, action, title, description, owner,
             if target_id:
                 target = _row(conn, """UPDATE tasks SET description=concat_ws(E'\\n\\n',
                     NULLIF(description,''), %s::text), updated_at=now()
-                    WHERE id=%s AND status <> 'archived' RETURNING id""",
+                    WHERE id=%s AND status NOT IN ('archived','excluded') RETURNING id""",
                     (title.strip() + ("\n" + description if description else ""), target_id))
                 if not target:
                     raise ValueError("追記先のタスクを確認してください。")

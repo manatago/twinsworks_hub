@@ -85,7 +85,7 @@ def tasks_merge(source_task_id: str, target_task_id: str) -> dict:
 
 @mcp.tool(name="tasks.update_status")
 def tasks_update_status(task_id: str, status: str) -> dict:
-    """タスクの状態を遷移させる（open / in_progress / done / archived）。
+    """タスクの状態を遷移させる（open / in_progress / done / archived / excluded）。
     （要 tasks:write）"""
     return services.tasks_update_status(task_id, status)
 

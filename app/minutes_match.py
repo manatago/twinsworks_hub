@@ -65,7 +65,7 @@ class TaskMatcher:
         self.records = [
             (task["id"], task.get("project") or "", _title_key(task["title"]), _terms(task["title"]),
              _terms(task.get("description")))
-            for task in tasks if task["status"] != "archived"
+            for task in tasks if task["status"] not in ("archived", "excluded")
         ]
 
     def suggestions(self, candidate):
@@ -92,7 +92,7 @@ class TaskMatcher:
 def suggested_task_ids(conn, title, description, project):
     """候補の取込と同じトランザクション内で正式タスクを照合する。"""
     records = conn.execute(
-        "SELECT id, title, description, project, status FROM tasks WHERE status <> 'archived'"
+        "SELECT id, title, description, project, status FROM tasks WHERE status NOT IN ('archived','excluded')"
     ).fetchall()
     candidate = {"title": title, "description": description, "project": project}
     return [str(task_id) for task_id in TaskMatcher(records).suggestions(candidate)]

@@ -34,6 +34,7 @@ STATUS_LABELS = {
     "in_progress": "進行中",
     "done": "完了",
     "archived": "アーカイブ",
+    "excluded": "除外",
 }
 ACTIVE_STATUSES = ("open", "in_progress")
 DONE_STATUSES = ("done", "archived")
@@ -136,7 +137,7 @@ def _ops_html(task: dict, number: int, identities: list, all_tasks: list,
     )
     merge_targets = [
         t for t in all_tasks
-        if t["id"] != tid and t["status"] != "archived"
+        if t["id"] != tid and t["status"] not in ("archived", "excluded")
     ]
     merge_html = ""
     if merge_targets and task["status"] != "archived":
@@ -178,8 +179,8 @@ def _ops_html(task: dict, number: int, identities: list, all_tasks: list,
         f'<div class="ops">{complete_html}'
         f'<form class="op" method="post" action="/tasks/{tid}/status">'
         f'<input type="hidden" name="tab" value="{tab}">'
-        f'<label>状態 <select name="status">{status_opts}</select></label>'
-        '<button type="submit">変更</button></form>'
+        f'<label>状態 <select name="status" onchange="this.form.requestSubmit()">{status_opts}</select></label>'
+        '<noscript><button type="submit">変更</button></noscript></form>'
         "<details><summary>編集</summary>"
         f'<form class="edit" method="post" action="/tasks/{tid}/edit">'
         f'<input type="hidden" name="tab" value="{tab}">'
@@ -334,7 +335,7 @@ _PAGE = """<!DOCTYPE html>
   .task .desc {{ font-size:13px; margin:8px 0 0; white-space:pre-wrap; }}
   .badge {{ display:inline-block; font-size:11px; font-weight:700; padding:2px 8px; border-radius:999px; color:#fff; white-space:nowrap; }}
   .st-open {{ background:var(--open); }} .st-in_progress {{ background:var(--prog); }}
-  .st-done {{ background:var(--done); }} .st-archived {{ background:var(--arch); }}
+  .st-done {{ background:var(--done); }} .st-archived, .st-excluded {{ background:var(--arch); }}
   .due-over {{ color:var(--danger); font-weight:700; }}
   .due-soon {{ color:var(--prog); font-weight:700; }}
   .note {{ font-size:12px; color:var(--muted); line-height:1.7; }}
@@ -455,9 +456,11 @@ def dashboard(tab: str | None = None, status: str | None = None,
     )
 
     tab_statuses = ACTIVE_STATUSES if tab == "active" else DONE_STATUSES
-    tasks = [t for t in all_tasks if t["status"] in tab_statuses]
-    if status in tab_statuses:
-        tasks = [t for t in tasks if t["status"] == status]
+    standard_statuses = tab_statuses
+    if tab == "active":
+        tab_statuses = (*ACTIVE_STATUSES, "excluded")
+    visible_statuses = (status,) if status in tab_statuses else standard_statuses
+    tasks = [t for t in all_tasks if t["status"] in visible_statuses]
     if owner:
         tasks = [t for t in tasks if owners.get(t.get("owner_identity_id") or "") == owner]
     if project:
@@ -486,7 +489,7 @@ def dashboard(tab: str | None = None, status: str | None = None,
         project_rows = candidates
         visible_states = {status} if status in labels else {"pending", "held"}
         matcher = minutes_match.TaskMatcher(all_tasks)
-        eligible = {task["id"]: task for task in all_tasks if task["status"] != "archived"}
+        eligible = {task["id"]: task for task in all_tasks if task["status"] not in ("archived", "excluded")}
 
         def suggestions(candidate):
             saved = candidate.get("suggested_task_ids")
@@ -702,7 +705,7 @@ CANDIDATE_STATES = {"pending": "確認待ち", "held": "保留", "dismissed": "�
 def _candidate_html(c, identities, all_tasks, numbers, selected_status, suggestions):
     esc = html.escape
     labels = {t["id"]: f'#{numbers[t["id"]]} {t["title"]}'
-              for t in all_tasks if t["status"] != "archived"}
+              for t in all_tasks if t["status"] not in ("archived", "excluded")}
     target_options = _options(labels, "", labels)
     suggestion_html = ""
     if suggestions:
