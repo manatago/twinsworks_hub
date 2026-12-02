@@ -66,9 +66,14 @@ class MinutesMatchTest(unittest.TestCase):
             with self.subTest(title=title):
                 self.assertEqual(TaskMatcher([task("t", title)]).suggestions(task("c", title)), ["t"])
         for title in ("確認", "確認。", "レビューする", "調査する", "検討", "対応します",
-                      "確認・更新", "確認／更新", "確認と更新", "確認して更新する", "－"):
+                      "確認・更新", "確認／更新", "確認と更新", "確認して更新する", "確認をする", "調査をします", "－"):
             with self.subTest(title=title):
                 self.assertEqual(TaskMatcher([task("t", title)]).suggestions(task("c", title)), [])
+
+    def test_short_titles_with_different_separators(self):
+        for typed, stored in [("API 確認", "ＡＰＩ確認"), ("見積・確認", "見積確認")]:
+            with self.subTest(typed=typed):
+                self.assertEqual(TaskMatcher([task("t", stored)]).suggestions(task("c", typed)), ["t"])
 
     def test_generic_target_title_is_not_partial_evidence(self):
         self.assertEqual(TaskMatcher([task("t", "図面レビュー")]).suggestions(task("c", "契約レビュー")), [])

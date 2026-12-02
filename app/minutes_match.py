@@ -4,7 +4,7 @@ import unicodedata
 
 from . import auth, db
 
-GENERIC_ACTION = re.compile(r"(?:確認|レビュー|調査|検討|対応|作業|実施|修正|更新|登録|整理|チェック)(?:する|します)?")
+GENERIC_ACTION = re.compile(r"(?:確認|レビュー|調査|検討|対応|作業|実施|修正|更新|登録|整理|チェック)(?:を?(?:する|します))?")
 
 
 def dashboard_tasks():
@@ -17,9 +17,14 @@ def dashboard_tasks():
     return db.to_jsonable(rows)
 
 
-def _title_key(value):
+def _normalized_text(value):
     text = unicodedata.normalize("NFKC", value or "").casefold().strip()
     text = text.strip("。、，,.!?！？「」『』（）()【】[]：:；;・ ").strip()
+    return text
+
+
+def _title_key(value):
+    text = re.sub(r"[\s・、。]+", "", _normalized_text(value))
     remainder, actions = GENERIC_ACTION.subn(" ", text)
     words = re.findall(r"[^\W_]+", remainder)
     connectors = {"と", "の", "を", "し", "して", "や", "及び", "および", "または"}
@@ -30,7 +35,7 @@ def _title_key(value):
 
 def _terms(value):
     # 同じ議事録のURLや「確認する」のような共通の語尾だけで追記を提案しない。
-    text = _title_key(value)
+    text = _normalized_text(value)
     text = re.sub(r"https?://\S+", " ", text)
     text = GENERIC_ACTION.sub(" ", text)
     text = re.sub(r"(?:について|します|する)", " ", text)
