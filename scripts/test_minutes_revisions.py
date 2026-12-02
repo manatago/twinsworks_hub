@@ -85,6 +85,20 @@ class MinutesRevisionsTest(unittest.TestCase):
         self.send("新しい案", 5)
         self.assertEqual(self.revisions(), [])
 
+    def test_pending_due_does_not_repropose_a_settled_title(self):
+        self.send()
+        self.decide(self.row(), "save", title="合意した題名")
+        self.send("合意した題名", 2, due_date="2026-12-14")
+        first, = self.revisions()
+        self.assertEqual(set(first["changes"]), {"due_at"})
+        self.decide(self.row(), "save", title="手編集を保持")
+        services.candidates_propose(self.doc, "stable", "合意した題名", description="新しい説明",
+                                    source_revision="2026-12-03T12:00:00Z")
+        change, = self.revisions()
+        self.assertEqual(set(change["changes"]), {"due_at", "description"})
+        self.assertEqual(self.post(change, "apply").status_code, 303)
+        self.assertEqual(self.row()["title"], "手編集を保持")
+
     def test_legacy_dismissed_and_stale_decision(self):
         self.send(day=None)
         self.decide(self.row(), "dismissed")

@@ -580,11 +580,13 @@ def candidates_propose(document_id, item_key, title, description=None, owner_ide
             current = _source_values(row)
             changes = {k: v for k, v in latest.items()
                        if baseline.get(k) != v and current.get(k) != v}
+            reviewed = {key: baseline.get(key) if key in changes else value
+                        for key, value in latest.items()}
             conn.execute("""UPDATE task_candidates SET source_revision=%s, reviewed_source=%s,
                     latest_source=%s, proposed_changes=%s,
                     revision=revision+CASE WHEN proposed_changes <> %s THEN 1 ELSE 0 END
                     WHERE id=%s""",
-                    (timestamp, Jsonb(baseline if changes else latest), Jsonb(latest),
+                    (timestamp, Jsonb(reviewed), Jsonb(latest),
                      Jsonb(changes), Jsonb(changes), row["id"]))
         return db.to_jsonable({"id": row["id"], "state": row["state"]})
 
