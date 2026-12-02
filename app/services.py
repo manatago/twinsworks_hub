@@ -547,10 +547,7 @@ def candidates_propose(document_id, item_key, title, description=None, owner_ide
         if owner_identity_id:
             fields["owner_identity_id"] = owner_identity_id
         if due_at:
-            parsed = due_at if isinstance(due_at, datetime) else datetime.fromisoformat(due_at)
-            if parsed.utcoffset() is None:
-                parsed = _row(conn, "SELECT %s::timestamptz AS due_at", (due_at,))["due_at"]
-            fields["due_at"] = parsed
+            fields["due_at"] = _row(conn, "SELECT %s::timestamptz AS due_at", (due_at,))["due_at"]
         values = {"title": title.strip(), **fields}
         if description is not None:
             values["description"] = description

@@ -187,6 +187,10 @@ class MinutesRevisionsTest(unittest.TestCase):
         self.assertIn("期限：2026-12-11 00:00", task["description"])
         self.assertEqual(task["description"].count("追加作業の訂正"), 1)
 
+    def test_legacy_due_at_with_named_timezone(self):
+        self.send(day=None, due_at="2026-12-10 09:00 Asia/Tokyo")
+        self.assertEqual(self.row()["due_at"], "2026-12-10T00:00:00+00:00")
+
     def test_old_schema_data_and_omitted_due_date(self):
         with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
             conn.execute("""INSERT INTO task_candidates(document_id,item_key,title,description,due_at)

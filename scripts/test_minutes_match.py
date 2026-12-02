@@ -71,7 +71,7 @@ class MinutesMatchTest(unittest.TestCase):
                 self.assertEqual(TaskMatcher([task("t", title)]).suggestions(task("c", title)), [])
 
     def test_short_titles_with_different_separators(self):
-        for typed, stored in [("API 確認", "ＡＰＩ確認"), ("見積・確認", "見積確認")]:
+        for typed, stored in [("API 確認", "ＡＰＩ確認"), ("見積・確認", "見積確認"), ("ＡＰＩ：確認", "API確認")]:
             with self.subTest(typed=typed):
                 self.assertEqual(TaskMatcher([task("t", stored)]).suggestions(task("c", typed)), ["t"])
 

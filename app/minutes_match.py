@@ -24,7 +24,8 @@ def _normalized_text(value):
 
 
 def _title_key(value):
-    text = re.sub(r"[\s・、。]+", "", _normalized_text(value))
+    text = "".join(char for char in _normalized_text(value)
+                   if not char.isspace() and not unicodedata.category(char).startswith("P"))
     remainder, actions = GENERIC_ACTION.subn(" ", text)
     words = re.findall(r"[^\W_]+", remainder)
     connectors = {"と", "の", "を", "し", "して", "や", "及び", "および", "または"}
