@@ -220,7 +220,7 @@ def _task_html(task: dict, number: int, owners: dict, today,
     return (
         f'<details class="task{done_cls}">'
         f'<summary><span class="row-title"><span class="tnum">{number}</span>'
-        f"{html.escape(task['title'])}</span>{badge}</summary>"
+        f'{html.escape(task["title"])}</span><span class="row-owner" title="{owner}">担当：{owner}</span>{badge}</summary>'
         f'<div class="task-detail"><strong>{html.escape(task["title"])}</strong>'
         f'<div class="meta"><span>担当：{owner}</span>'
         f"<span>{_due_label(task, today)}</span>"
@@ -328,6 +328,7 @@ _PAGE = """<!DOCTYPE html>
   .task > summary:hover {{ background:#f3f4f6; }}
   .task > summary:focus-visible {{ outline:2px solid var(--open); outline-offset:-2px; }}
   .row-title {{ flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-weight:600; }}
+  .row-owner {{ max-width:34%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px; color:var(--muted); }}
   .task.done .row-title {{ color:var(--muted); }}
   .task-detail {{ padding:8px 12px 16px; overflow-wrap:anywhere; }}
   .task-detail select, .task-detail input, .task-detail textarea {{ max-width:100%; }}
@@ -718,8 +719,9 @@ def _candidate_html(c, identities, all_tasks, numbers, selected_status, suggesti
             + ('<optgroup label="その他のタスク">' + _options(remaining_ids, "", labels)
                + '</optgroup>' if remaining_ids else '')
         )
-    owner_options = _options([i["id"] for i in identities], c["owner_identity_id"],
-                             {i["id"]: i["name"] for i in identities})
+    owner_names = {i["id"]: i["name"] for i in identities}
+    owner_options = _options(owner_names, c["owner_identity_id"], owner_names)
+    owner = esc(owner_names.get(c["owner_identity_id"], "未定"))
     due = _parse_dt(c["due_at"])
     date = due.astimezone(JST).date().isoformat() if due else ""
     link = c["locator"] or ""
@@ -727,6 +729,7 @@ def _candidate_html(c, identities, all_tasks, numbers, selected_status, suggesti
               else esc(link))
     return (
         f'<details class="task"><summary><span class="row-title">{esc(c["title"])}</span>'
+        f'<span class="row-owner" title="{owner}">担当：{owner}</span>'
         f'<span class="badge st-open">{CANDIDATE_STATES[c["state"]]}</span></summary><div class="task-detail">{source}'
         f'<div class="ops"><form class="edit" method="post" action="/candidates/{c["id"]}">'
         f'<input type="hidden" name="revision" value="{c["revision"]}">'
