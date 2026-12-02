@@ -178,12 +178,13 @@ class MinutesRevisionsTest(unittest.TestCase):
         other = services.tasks_create("別会議の作業", description="元の説明")
         self.send()
         self.decide(self.row(), "confirmed", other["id"])
-        self.send("追加作業の訂正", 2)
+        self.send("追加作業の訂正", 2, due_date="2026-12-11")
         change, = self.revisions()
         self.assertEqual(self.post(change, "apply").status_code, 303)
         task, = services.tasks_list()
         self.assertEqual(task["title"], other["title"])
         self.assertIn("元の説明", task["description"])
+        self.assertIn("期限：2026-12-11 00:00", task["description"])
         self.assertEqual(task["description"].count("追加作業の訂正"), 1)
 
     def test_old_schema_data_and_omitted_due_date(self):

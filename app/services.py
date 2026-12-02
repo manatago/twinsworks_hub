@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from psycopg.types.json import Jsonb
 
 from . import auth, db
-from .minutes_fields import resolve_fields
+from .minutes_fields import JST, resolve_fields
 from .minutes_match import suggested_task_ids
 
 TASK_STATUSES = ("open", "in_progress", "done", "archived")
@@ -702,5 +702,7 @@ def _revision_note(conn, row):
             value = row["proposed_changes"][field]
             if field == "owner_identity_id" and value:
                 value = _row(conn, "SELECT name FROM identities WHERE id=%s", (value,))["name"]
+            elif field == "due_at" and value:
+                value = datetime.fromisoformat(value).astimezone(JST).strftime("%Y-%m-%d %H:%M")
             lines.append(f"{label}：{value or '未設定'}")
     return "\n".join(lines)
