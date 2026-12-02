@@ -147,6 +147,7 @@ def _ops_html(task: dict, number: int, identities: list, all_tasks: list,
             for t in merge_targets
         )
         merge_html = (
+            '<details><summary>統合</summary>'
             f'<form class="op" method="post" action="/tasks/{tid}/merge"'
             ' onsubmit="return confirm('
             "'このタスクを統合先へ統合し、アーカイブします。よろしいですか？'"
@@ -154,7 +155,7 @@ def _ops_html(task: dict, number: int, identities: list, all_tasks: list,
             f'<input type="hidden" name="tab" value="{tab}">'
             f'<label>統合先 <select name="target_id">{target_opts}</select>'
             "</label>"
-            '<button type="submit">統合する</button></form>'
+            '<button type="submit">統合する</button></form></details>'
         )
     split_html = ""
     if task["status"] != "archived":
