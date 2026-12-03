@@ -104,10 +104,12 @@ def tasks_create(title: str, description: str | None = None,
                  owner_identity_id: str | None = None,
                  due_at: str | None = None, source: str | None = None,
                  project: str | None = None,
-                 priority: str = "normal") -> dict:
+                 priority: str = "normal", *, validate_repository: bool = False) -> dict:
     auth.require_scope("tasks:write")
     _validate_task_fields(priority)
     with db.connect() as conn:
+        if validate_repository:
+            _lock_selected_project(conn, project)
         task = _insert_task(
             conn, title=title, description=description,
             owner_identity_id=owner_identity_id, due_at=due_at,

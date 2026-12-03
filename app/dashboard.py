@@ -16,8 +16,11 @@ import html
 import json
 import os
 from contextlib import contextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
+from uuid import UUID
+
+from psycopg.errors import ForeignKeyViolation
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
@@ -492,6 +495,8 @@ _PAGE = """<!DOCTYPE html>
   .count.overdue b {{ color:var(--danger); }}
   section.card {{ background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px; margin-bottom:16px; }}
   h2 {{ font-size:15px; margin:0 0 12px; }}
+  .new-task {{ margin:0 0 14px; }}
+  .new-task > summary {{ display:inline-block; cursor:pointer; padding:8px 14px; border-radius:8px; font-size:14px; }}
   .tabs {{ display:flex; gap:6px; margin-bottom:14px; }}
   .tab {{ padding:8px 18px; border:1px solid var(--line); border-radius:999px;
           background:#f3f4f6; color:var(--ink); text-decoration:none; font-size:14px; }}
@@ -560,6 +565,16 @@ _PAGE = """<!DOCTYPE html>
   <section class="card">
     <h2>タスク一覧</h2>
     <p id="merge-hint"><strong>タスクの統合方法</strong>　確定後のタスクは、まとめたい行を残したい行にドラッグ＆ドロップして統合します。</p>
+    <details class="new-task"><summary class="btn-primary">新規登録</summary>
+      <div class="ops"><form class="edit" action="/tasks" method="post">
+        <label>タイトル（必須）<input type="text" name="title" required></label>
+        <label>説明<textarea name="description" rows="3"></textarea></label>
+        <label>担当<select name="owner_identity_id"><option value="">未定</option>{new_owner_options}</select></label>
+        <label>期限<input type="date" name="due_at"></label>
+        {new_project_select}
+        <div><button type="submit">登録する</button></div>
+      </form></div>
+    </details>
     <div class="tabs">{tabs}</div>
     <form class="filters" method="get" action="/">
       <input type="hidden" name="tab" value="{tab}">
@@ -727,6 +742,8 @@ def dashboard(tab: str | None = None, status: str | None = None,
         sidebar=_research_sidebar(),
         counts=counts_html,
         tabs=tabs_html,
+        new_owner_options=_options(owners, "", owners),
+        new_project_select=_project_select(None),
         tab=tab,
         status_options=_options(list(tab_statuses), status or "", labels=labels),
         owner_options=_options(sorted(set(owners.values())), owner or ""),
@@ -859,6 +876,28 @@ def _error(message: str, status_code: int = 400) -> HTMLResponse:
         '<p><a href="/">タスク一覧へ戻る</a></p></body></html>',
         status_code=status_code,
     )
+
+
+@router.post("/tasks", dependencies=[Depends(_check_project_form)])
+def task_create(title: str = Form(...), description: str = Form(""),
+                owner_identity_id: UUID | None = Form(None), due_at: date | None = Form(None),
+                repository: str = Form("")):
+    title = title.strip()
+    if not title:
+        return _error("タイトルを入力してください。")
+    try:
+        with _writeable():
+            services.tasks_create(
+                title, description=description.strip() or None,
+                owner_identity_id=str(owner_identity_id) if owner_identity_id else None,
+                due_at=f"{due_at.isoformat()}T00:00:00+09:00" if due_at else None,
+                project=repository or None, source="手動登録", validate_repository=True,
+            )
+    except ForeignKeyViolation:
+        return _error("選んだ担当者を確認してください。", 409)
+    except ValueError as e:
+        return _error(str(e))
+    return _back("active")
 
 
 @router.post("/tasks/{task_id}/status")
