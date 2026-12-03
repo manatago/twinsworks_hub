@@ -292,10 +292,11 @@ def _ops_html(task: dict, identities: list, tab: str) -> str:
             f'{html.escape(task.get("completion_result") or "")}</textarea></label>'
             '<button type="submit">結果を保存</button></form>'
         )
+    revision_input = f'<input type="hidden" name="revision" value="{html.escape(task["updated_at"])}">'
     complete_html = ""
     if task["status"] in ACTIVE_STATUSES:
         complete_html = (
-            f'<form class="op" data-status-change method="post" action="/tasks/{tid}/status">'
+            f'<form class="op" data-status-change method="post" action="/tasks/{tid}/status">{revision_input}'
             '<button name="status" value="done">完了にする</button></form>'
         )
     dialog = ""
@@ -304,7 +305,7 @@ def _ops_html(task: dict, identities: list, tab: str) -> str:
                   + _completion_form(task, tab, modal=True) + '</dialog>')
     return (
         f'<div class="ops">{dialog}{complete_html}'
-        f'<form class="op" data-status-change method="post" action="/tasks/{tid}/status">'
+        f'<form class="op" data-status-change method="post" action="/tasks/{tid}/status">{revision_input}'
         f'<input type="hidden" name="tab" value="{tab}">'
         f'<label>状態 <select name="status" onchange="this.form.requestSubmit()">{status_opts}</select></label>'
         '<noscript><button type="submit">変更</button></noscript></form>'
@@ -901,12 +902,14 @@ def _error(message: str, status_code: int = 400) -> HTMLResponse:
 
 @router.post("/tasks/{task_id}/status")
 def task_status(task_id: str, status: str = Form(...),
-                tab: str = Form("active")):
+                tab: str = Form("active"), revision: str = Form("")):
     try:
         if status == "done":
-            # スクリプト無効時と、更新前から開いていた画面も同じ確認を経る。
+            # 確認画面にも一覧を開いた時点の版を引き継ぐ。
             with _readonly():
                 task = services.tasks_get(task_id)
+            if revision != task["updated_at"] or task["status"] == "done":
+                return _error("タスクが更新されています。一覧を開き直して状態を確認してください。", 409)
             return HTMLResponse('<!doctype html><html lang="ja"><meta charset="utf-8">'
                                 '<meta name="viewport" content="width=device-width, initial-scale=1">'
                                 '<title>タスクの完了</title><body>'

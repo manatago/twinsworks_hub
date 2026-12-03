@@ -190,6 +190,10 @@ c_now = tool("tasks.get", {"task_id": c["id"]})
 check("dashboard merge applied", c_now.get("status") == "archived",
       str(c_now.get("status")))
 
+st = dash_post_status(f"/tasks/{c['id']}/status", {"status": "done", "revision": c["updated_at"]})
+check("stale completion after merge rejected before confirmation", st == 409)
+check("merged task remains archived", tool("tasks.get", {"task_id": c["id"]})["status"] == "archived")
+
 # 状態と結果を1回の確定で保存し、古い画面からの二重完了を拒否する。
 before_complete = tool("tasks.get", {"task_id": a["id"]})
 complete_path = f"/tasks/{a['id']}/complete"

@@ -43,12 +43,25 @@ class CompletionResultTest(unittest.TestCase):
         with patch.object(services, "tasks_get", return_value=self.task), patch.object(
             services, "tasks_update_status"
         ) as update:
-            response = self.client.post("/tasks/123/status", data={"status": "done"})
+            response = self.client.post("/tasks/123/status", data={"status": "done", "revision": self.task["updated_at"]})
         self.assertEqual(response.status_code, 200)
         self.assertIn('action="/tasks/123/complete"', response.text)
         self.assertIn("初回の結果", response.text)
         self.assertIn("キャンセル", response.text)
         update.assert_not_called()
+
+    def test_archived_since_list_render_cannot_open_completion_form(self):
+        self.task["status"] = "open"
+        old_revision = self.task["updated_at"]
+        html = self.render()
+        for status_form in html.split('data-status-change')[1:]:
+            self.assertIn(f'name="revision" value="{old_revision}"', status_form.split('</form>')[0])
+        self.task.update(status="archived", updated_at="2026-12-03T00:01:00+00:00")
+        with patch.object(services, "tasks_get", return_value=self.task):
+            for stale in (old_revision, ""):
+                response = self.client.post("/tasks/123/status", data={"status": "done", "revision": stale})
+                self.assertEqual(response.status_code, 409)
+                self.assertNotIn('/complete"', response.text)
 
     def test_confirmation_saves_optional_result_with_revision(self):
         with patch.object(services, "tasks_complete") as complete:
