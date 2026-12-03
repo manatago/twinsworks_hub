@@ -23,7 +23,7 @@ def run():
         pages = {tab: dashboard.dashboard(tab=tab) for tab in ("active", "done")}
     with sync_playwright() as p:
         browser = p.chromium.launch()
-        page = browser.new_page()
+        page = browser.new_page(has_touch=True)
         posts, prompts = [], []
         consent = False
 
@@ -44,12 +44,16 @@ def run():
         page.on("dialog", confirm)
         page.goto("http://dashboard.test/active")
         source, _, target = page.locator(".task > summary").all()
+        assert page.locator('select[name="target_id"]').count() == 0
+        assert page.get_by_text("まとめたいタスクの行を、残したいタスクの行にドラッグすると統合できます。").count() == 1
         source.drag_to(target)
         assert len(prompts) == 1 and "#1 元の作業" in prompts[0] and "#3 残す作業" in prompts[0]
         assert not posts
         source.drag_to(source)
         assert len(prompts) == 1
 
+        # 同じ行へのドラッグはクリック扱いで詳細を開くことがある。
+        page.goto("http://dashboard.test/active")
         consent = True
         def check_post(operation):
             with page.expect_response(lambda r: r.request.method == "POST"):
@@ -60,15 +64,30 @@ def run():
         page.goto("http://dashboard.test/active")
         source.focus()
         source.press("Enter")
-        page.get_by_text("統合", exact=True).first.press("Enter")
-        page.get_by_role("combobox", name="統合先").select_option("b")
-        check_post(lambda: page.get_by_role("button", name="統合する").press("Enter"))
+        choose = page.get_by_role("button", name="統合先を選ぶ")
+        choose.press("Enter")
+        picker = page.get_by_role("dialog", name="統合先を選ぶ")
+        assert picker.is_visible()
+        assert picker.get_by_role("button", name="#1 元の作業").count() == 0
+        assert picker.get_by_role("button", name="#6 済んだ作業").is_visible()
+        assert picker.get_by_text("過去の作業", exact=False).count() == 0
+        assert picker.get_by_text("対象外", exact=False).count() == 0
+        page.keyboard.press("Escape")
+        assert not picker.is_visible() and choose.evaluate("(el) => el === document.activeElement")
+        choose.press("Enter")
+        check_post(lambda: picker.get_by_role("button", name="#3 残す作業").press("Enter"))
+
+        page.goto("http://dashboard.test/active")
+        source.tap()
+        choose.tap()
+        check_post(lambda: picker.get_by_role("button", name="#3 残す作業").tap())
+
         page.goto("http://dashboard.test/done")
         archived = page.locator(".task > summary").filter(has_text="過去の作業")
         done = page.locator(".task > summary").filter(has_text="済んだ作業")
         done.drag_to(archived)
         archived.drag_to(done)
-        assert len(prompts) == 3 and len(posts) == 2
+        assert len(prompts) == 4 and len(posts) == 3
         browser.close()
 
 

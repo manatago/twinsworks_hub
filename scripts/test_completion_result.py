@@ -17,7 +17,7 @@ class CompletionResultTest(unittest.TestCase):
         self.task = dict(id="123", title="連絡する", status="done", updated_at="2026-12-03T00:00:00+00:00")
 
     def render(self):
-        return dashboard._ops_html(self.task, 1, [], [], {}, "done")
+        return dashboard._ops_html(self.task, [], "done")
 
     def test_legacy_done_task_has_optional_result_editor(self):
         self.assertIn('name="completion_result"', self.render())
