@@ -455,7 +455,7 @@ _PAGE = """<!DOCTYPE html>
   .filters {{ display:flex; gap:8px; flex-wrap:wrap; align-items:center; }}
   .filters select {{ width:auto; }}
   .task {{ border-bottom:1px solid var(--line); }}
-  .task > summary {{ display:grid; grid-template-columns:16px minmax(0, 1fr) clamp(3.5rem, 16%, 8rem) 5.2rem; gap:.6rem; align-items:center; min-height:44px; padding:6px 4px; cursor:pointer; list-style:none; }}
+  .task > summary {{ display:grid; grid-template-columns:16px minmax(0, 1fr) 3.5rem 4.75rem; gap:.35rem; align-items:center; min-height:44px; padding:6px 4px; cursor:pointer; list-style:none; }}
   .task > summary::-webkit-details-marker {{ display:none; }}
   .task > summary::before {{ content:""; width:7px; height:7px; flex:none; border:solid currentColor;
     border-width:0 1.5px 1.5px 0; transform:rotate(-45deg); margin:0 4px; }}
