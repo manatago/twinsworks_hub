@@ -33,14 +33,14 @@ def run():
     with sync_playwright() as p:
         browser = p.chromium.launch()
         page = browser.new_page(has_touch=True)
-        posts, prompts = [], []
+        posts, prompts, pending = [], [], []
         consent = False
 
         def handle(route):
             request = route.request
             if request.method == "POST":
                 posts.append((request.url, parse_qs(request.post_data)))
-                route.fulfill(status=204)
+                pending.append(route)
             else:
                 tab = request.url.rsplit("/", 1)[-1]
                 route.fulfill(content_type="text/html", body=pages[tab])
@@ -64,12 +64,21 @@ def run():
         # 同じ行へのドラッグはクリック扱いで詳細を開くことがある。
         page.goto("http://dashboard.test/active")
         consent = True
-        def check_post(operation):
-            with page.expect_response(lambda r: r.request.method == "POST"):
-                operation()
-            assert posts[-1] == ("http://dashboard.test/tasks/a/merge", {"target_id": ["b"], "tab": ["active"]})
-
-        check_post(lambda: source.drag_to(target))
+        # POSTの応答待ちでも一覧に対して2回目のドラッグを実行する。
+        page.evaluate("""() => {
+            const frame = document.createElement("iframe");
+            frame.name = "pending-merge";
+            frame.hidden = true;
+            document.body.append(frame);
+            document.querySelector("[data-merge]").target = frame.name;
+        }""")
+        with page.expect_request(lambda request: request.method == "POST"):
+            source.drag_to(target)
+        source.drag_to(target)
+        assert len(prompts) == 2
+        assert posts == [("http://dashboard.test/tasks/a/merge", {"target_id": ["b"], "tab": ["active"]})]
+        with page.expect_response(lambda response: response.request.method == "POST"):
+            pending.pop().fulfill(status=204)
         page.goto("http://dashboard.test/active")
         source.click()
         assert not page.get_by_text("統合先を選ぶ", exact=True).count()
