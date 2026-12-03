@@ -263,6 +263,7 @@ def _ops_html(task: dict, identities: list, tab: str) -> str:
     merge_html = ""
     if task["status"] != "archived":
         merge_html = (
+            '<p><strong>統合</strong>　この行を、残したいタスクの行にドラッグ＆ドロップしてください。</p>'
             f'<form hidden data-merge method="post" action="/tasks/{tid}/merge">'
             f'<input type="hidden" name="tab" value="{tab}">'
             '<input type="hidden" name="target_id"></form>'
@@ -453,8 +454,6 @@ _DRAG_MERGE_SCRIPT = """<script>
       dragging = null;
     });
   }
-  const hint = document.getElementById("merge-hint");
-  if (hint) hint.hidden = false;
 })();
 </script>"""
 
@@ -558,6 +557,7 @@ _PAGE = """<!DOCTYPE html>
   <div class="counts">{counts}</div>
   <section class="card">
     <h2>タスク一覧</h2>
+    <p id="merge-hint"><strong>タスクの統合方法</strong>　確定後のタスクは、まとめたい行を残したい行にドラッグ＆ドロップして統合します。</p>
     <div class="tabs">{tabs}</div>
     <form class="filters" method="get" action="/">
       <input type="hidden" name="tab" value="{tab}">
@@ -572,7 +572,6 @@ _PAGE = """<!DOCTYPE html>
       </select>
       <button class="btn-primary" type="submit" style="padding:7px 14px;font-size:13px;">絞り込む</button>
     </form>
-    {merge_hint}
     <div style="margin-top:14px;">{tasks_html}</div>
   </section>
   <p class="note">未完了タブの並び順：期限切れ → 48時間以内に期限 → 進行中 → その他（期限順）。完了タブは完了した順（新しい順）です。台帳番号は登録順で固定され、タブや絞り込みでは変わりません。</p>
@@ -721,13 +720,7 @@ def dashboard(tab: str | None = None, status: str | None = None,
             and (not project or c["project"] == project)
         ) or '<p class="empty">条件に合う候補がありません。</p>'
 
-    can_merge = (
-        tab != "candidates"
-        and sum(t["status"] != "archived" for t in tasks) >= 2
-        and any(t["status"] not in ("archived", "excluded") for t in tasks)
-    )
     return _PAGE.format(
-        merge_hint='<p class="note" id="merge-hint" hidden>まとめたいタスクの行を、残したいタスクの行にドラッグ＆ドロップすると統合できます。</p>' if can_merge else "",
         drag_merge_script=_DRAG_MERGE_SCRIPT,
         sidebar=_research_sidebar(),
         counts=counts_html,

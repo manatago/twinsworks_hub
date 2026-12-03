@@ -35,6 +35,7 @@ def run():
         with patch.object(dashboard.services, "candidates_list", return_value=[candidate]):
             candidate_page = dashboard.dashboard(tab="candidates")
         pages = {tab: dashboard.dashboard(tab=tab) for tab in ("active", "done")}
+        pages["empty"] = dashboard.dashboard(tab="active", project="該当なし")
         pages["excluded"] = dashboard.dashboard(tab="active", status="excluded")
         pages["candidates"] = candidate_page
     with sync_playwright() as p:
@@ -61,7 +62,7 @@ def run():
         page.goto("http://dashboard.test/active")
         source, _, target = page.locator(".task > summary").all()
         assert page.locator('select[name="target_id"]').count() == 0
-        assert page.get_by_text("まとめたいタスクの行を、残したいタスクの行にドラッグ＆ドロップすると統合できます。").is_visible()
+        assert page.locator("h2 + #merge-hint").get_by_text("確定後のタスクは、まとめたい行を残したい行にドラッグ＆ドロップして統合します。", exact=False).is_visible()
         source.drag_to(target)
         assert len(prompts) == 1 and "#1 元の作業" in prompts[0] and "#3 残す作業" in prompts[0]
         assert not posts
@@ -88,11 +89,12 @@ def run():
             pending.pop().fulfill(status=204)
         page.goto("http://dashboard.test/active")
         source.click()
+        assert source.locator("..").get_by_text("この行を、残したいタスクの行にドラッグ＆ドロップしてください。", exact=False).is_visible()
         assert not page.get_by_text("統合先を選ぶ", exact=True).count()
         assert not page.locator('a[href*="/merge"], [data-merge-choose], #merge-picker').count()
 
         page.goto("http://dashboard.test/done")
-        assert not page.get_by_text("ドラッグ＆ドロップすると統合できます。", exact=False).count()
+        assert page.locator("#merge-hint").is_visible()
         archived = page.locator(".task > summary").filter(has_text="過去の作業")
         done = page.locator(".task > summary").filter(has_text="済んだ作業")
         done.drag_to(archived)
@@ -100,14 +102,17 @@ def run():
         assert len(prompts) == 2 and len(posts) == 1
         page.goto("http://dashboard.test/excluded")
         assert page.locator("[data-task-id=skip]").count() == 1
-        assert not page.locator("[data-merge-target], #merge-hint").count()
+        assert not page.locator("[data-merge-target]").count()
         page.goto("http://dashboard.test/candidates")
         assert page.get_by_text("確定前の作業", exact=True).is_visible()
-        assert not page.locator("[data-merge-target], [draggable=true], [data-merge], #merge-hint").count()
+        assert not page.locator("[data-merge-target], [draggable=true], [data-merge]").count()
         assert page.locator('select[name="target_id"] option[value=new]').count() == 1
+        for tab in ("excluded", "candidates", "empty"):
+            page.goto("http://dashboard.test/" + tab)
+            assert page.locator("#merge-hint").is_visible()
         plain = browser.new_page(java_script_enabled=False)
         plain.set_content(pages["active"])
-        assert not plain.get_by_text("ドラッグ＆ドロップすると統合できます。", exact=False).is_visible()
+        assert plain.locator("#merge-hint").is_visible()
         browser.close()
 
 
