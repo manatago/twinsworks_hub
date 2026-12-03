@@ -81,6 +81,18 @@ class DashboardRepositoryTest(unittest.TestCase):
             self.assertEqual(response.status_code, 400)
             self.assertEqual(update.call_count, 1)
 
+    def test_legacy_forms_require_reload_before_writing(self):
+        with patch("app.dashboard.services.tasks_update") as update, patch(
+            "app.dashboard.services.candidates_decide"
+        ) as decide:
+            for old_project in ("", "old name"):
+                data = {"project": old_project, "title": "test", "action": "confirmed",
+                        "target_id": "new", "revision": 1}
+                for path in ("/tasks/example/edit", "/candidates/example"):
+                    self.assertEqual(self.client.post(path, data=data).status_code, 409)
+            update.assert_not_called()
+            decide.assert_not_called()
+
     def test_confirm_new_task_passes_selected_name(self):
         with patch("app.dashboard.services.candidates_decide") as decide, patch.object(
             projects, "load_repositories", return_value=["manatago/same"]

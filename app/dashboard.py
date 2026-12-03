@@ -18,7 +18,7 @@ import os
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Form
+from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from . import auth, minutes_match, project_repositories, services
@@ -110,6 +110,11 @@ def _due_label(task: dict, today) -> str:
     if diff == 1:
         return f'<span class="due-soon">期限：明日 {text}</span>'
     return f"期限 {text}"
+
+
+async def _check_project_form(request: Request):
+    if "project" in await request.form():
+        raise HTTPException(409, "編集画面が更新されています。一覧を開き直してプロジェクトを選択してください。")
 
 
 def _project_select(current: str | None) -> str:
@@ -800,7 +805,7 @@ def task_status(task_id: str, status: str = Form(...),
     return _back(tab)
 
 
-@router.post("/tasks/{task_id}/edit")
+@router.post("/tasks/{task_id}/edit", dependencies=[Depends(_check_project_form)])
 def task_edit(task_id: str, title: str = Form(...),
               description: str = Form(""),
               owner_identity_id: str = Form(""),
@@ -904,7 +909,7 @@ def _candidate_html(c, identities, all_tasks, numbers, selected_status, suggesti
     )
 
 
-@router.post("/candidates/{candidate_id}")
+@router.post("/candidates/{candidate_id}", dependencies=[Depends(_check_project_form)])
 def candidate_action(candidate_id: str, revision: int = Form(...), action: str = Form(...),
                      title: str = Form(...), description: str = Form(""), owner: str = Form(""),
                      repository: str = Form(""), due: str = Form(""), target_id: str = Form(""),
