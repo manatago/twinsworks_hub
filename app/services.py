@@ -157,13 +157,18 @@ def _ledger_number(conn, task_id: str) -> int | None:
     return int(row["n"]) if row else None
 
 
+class TaskRevisionConflict(ValueError):
+    """更新前提のタスク版が一致しない。"""
+
+
 def tasks_update(task_id: str, title: str | None = None,
                  description: str | None = None,
                  owner_identity_id: str | None = None,
                  due_at: str | None = None,
                  project: str | None = None,
                  priority: str | None = None,
-                 completion_result: str | None = None) -> dict:
+                 completion_result: str | None = None,
+                 revision: datetime | None = None) -> dict:
     """タスクの項目を部分的に修正する。
 
     None の項目は変更しない。due_at / owner_identity_id / project は
@@ -199,14 +204,20 @@ def tasks_update(task_id: str, title: str | None = None,
     if not sets:
         raise ValueError("nothing to update")
     sets.append("updated_at = now()")
+    where = "id = %s"
+    params.append(task_id)
+    if revision is not None:
+        where += " AND updated_at = %s"
+        params.append(revision)
     with db.connect() as conn:
         task = _row(
             conn,
-            f"UPDATE tasks SET {', '.join(sets)}"
-            f" WHERE id = %s RETURNING {_TASK_COLUMNS}",
-            (*params, task_id),
+            f"UPDATE tasks SET {', '.join(sets)} WHERE {where} RETURNING {_TASK_COLUMNS}",
+            params,
         )
         if task is None:
+            if revision is not None:
+                raise TaskRevisionConflict("タスクが更新されています。一覧を開き直して結果を確認してください。")
             raise ValueError(f"task not found: {task_id}")
     return db.to_jsonable(task)
 

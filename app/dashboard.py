@@ -234,6 +234,7 @@ def _ops_html(task: dict, number: int, identities: list, all_tasks: list,
     if task["status"] == "done" or task.get("completion_result"):
         result_html = (
             f'<form class="edit" method="post" action="/tasks/{tid}/result">'
+            f'<input type="hidden" name="revision" value="{html.escape(task["updated_at"])}">'
             f'<input type="hidden" name="tab" value="{tab}">'
             '<label>完了結果（任意）<textarea name="completion_result" rows="3">\n'
             f'{html.escape(task.get("completion_result") or "")}</textarea></label>'
@@ -779,12 +780,12 @@ def _back(tab: str | None) -> RedirectResponse:
     return RedirectResponse(target, status_code=303)
 
 
-def _error(message: str) -> HTMLResponse:
+def _error(message: str, status_code: int = 400) -> HTMLResponse:
     return HTMLResponse(
         "<!DOCTYPE html><html lang=\"ja\"><head><meta charset=\"utf-8\">"
         f"<title>エラー</title></head><body><p>{html.escape(message)}</p>"
         '<p><a href="/">タスク一覧へ戻る</a></p></body></html>',
-        status_code=400,
+        status_code=status_code,
     )
 
 
@@ -821,10 +822,13 @@ def task_edit(task_id: str, title: str = Form(...),
 
 
 @router.post("/tasks/{task_id}/result")
-def task_result(task_id: str, completion_result: str = Form(""), tab: str = Form("done")):
+def task_result(task_id: str, revision: datetime = Form(...),
+                completion_result: str = Form(""), tab: str = Form("done")):
     try:
         with _writeable():
-            services.tasks_update(task_id, completion_result=completion_result)
+            services.tasks_update(task_id, completion_result=completion_result, revision=revision)
+    except services.TaskRevisionConflict as e:
+        return _error(str(e), status_code=409)
     except ValueError as e:
         return _error(str(e))
     return _back(tab)
