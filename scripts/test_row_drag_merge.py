@@ -1,0 +1,76 @@
+"""ローカルの Chromium で一覧のドラッグ統合を検証する。python -m scripts.test_row_drag_merge"""
+
+from unittest.mock import patch
+from urllib.parse import parse_qs
+
+from playwright.sync_api import sync_playwright
+
+from app import dashboard
+
+
+def run():
+    tasks = [
+        {"id": key, "title": title, "status": status, "updated_at": "2026-12-01"}
+        for key, title, status in [
+            ("a", "元の作業", "open"), ("c", "別の作業", "open"),
+            ("b", "残す作業", "open"),
+            ("old", "過去の作業", "archived"), ("skip", "対象外", "excluded"),
+            ("d", "済んだ作業", "done"),
+        ]
+    ]
+    with patch.object(dashboard.minutes_match, "dashboard_tasks", return_value=tasks), \
+         patch.object(dashboard.services, "identities_list", return_value=[]):
+        pages = {tab: dashboard.dashboard(tab=tab) for tab in ("active", "done")}
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        page = browser.new_page()
+        posts, prompts = [], []
+        consent = False
+
+        def handle(route):
+            request = route.request
+            if request.method == "POST":
+                posts.append((request.url, parse_qs(request.post_data)))
+                route.fulfill(status=204)
+            else:
+                tab = request.url.rsplit("/", 1)[-1]
+                route.fulfill(content_type="text/html", body=pages[tab])
+
+        def confirm(dialog):
+            prompts.append(dialog.message)
+            dialog.accept() if consent else dialog.dismiss()
+
+        page.route("http://dashboard.test/**", handle)
+        page.on("dialog", confirm)
+        page.goto("http://dashboard.test/active")
+        source, _, target = page.locator(".task > summary").all()
+        source.drag_to(target)
+        assert len(prompts) == 1 and "#1 元の作業" in prompts[0] and "#3 残す作業" in prompts[0]
+        assert not posts
+        source.drag_to(source)
+        assert len(prompts) == 1
+
+        consent = True
+        def check_post(operation):
+            with page.expect_response(lambda r: r.request.method == "POST"):
+                operation()
+            assert posts[-1] == ("http://dashboard.test/tasks/a/merge", {"target_id": ["b"], "tab": ["active"]})
+
+        check_post(lambda: source.drag_to(target))
+        page.goto("http://dashboard.test/active")
+        source.focus()
+        source.press("Enter")
+        page.get_by_text("統合", exact=True).first.press("Enter")
+        page.get_by_role("combobox", name="統合先").select_option("b")
+        check_post(lambda: page.get_by_role("button", name="統合する").press("Enter"))
+        page.goto("http://dashboard.test/done")
+        archived = page.locator(".task > summary").filter(has_text="過去の作業")
+        done = page.locator(".task > summary").filter(has_text="済んだ作業")
+        done.drag_to(archived)
+        archived.drag_to(done)
+        assert len(prompts) == 3 and len(posts) == 2
+        browser.close()
+
+
+if __name__ == "__main__":
+    run()

@@ -18,10 +18,10 @@ import os
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Form
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi import APIRouter, Depends, Form, HTTPException, Request
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
-from . import auth, minutes_match, services
+from . import auth, minutes_match, project_repositories, services
 
 JST = timezone(timedelta(hours=9))
 READ_SCOPES = ["tasks:read", "identities:read", "documents:read"]
@@ -112,6 +112,74 @@ def _due_label(task: dict, today) -> str:
     return f"期限 {text}"
 
 
+async def _check_project_form(request: Request):
+    if "project" in await request.form():
+        raise HTTPException(409, "編集画面が更新されています。一覧を開き直してプロジェクトを選択してください。")
+
+
+def _project_select(current: str | None) -> str:
+    current_label = html.escape(current or "未設定")
+    clear = '<option value="@clear">未設定にする</option>' if current else ""
+    return (
+        '<label>プロジェクト <select name="repository" data-repository>'
+        f'<option value="">{current_label}</option>{clear}</select>'
+        '<small role="status"></small></label>'
+    )
+
+
+@router.get("/projects/repositories")
+def repository_options():
+    headers = {"Cache-Control": "no-store"}
+    try:
+        return JSONResponse(project_repositories.load_repositories(), headers=headers)
+    except project_repositories.RepositoryLookupError as exc:
+        return JSONResponse({"detail": str(exc)}, status_code=503, headers=headers)
+
+
+_REPOSITORY_SCRIPT = """<script>
+let pendingRepositories;
+function fetchRepositories() {
+  if (!pendingRepositories) {
+    pendingRepositories = fetch("/projects/repositories", {cache: "no-store"})
+      .then(response => {
+        if (!response.ok) throw new Error();
+        return response.json();
+      }).finally(() => { pendingRepositories = null; });
+  }
+  return pendingRepositories;
+}
+document.addEventListener("toggle", async event => {
+  const details = event.target;
+  if (!(details instanceof HTMLDetailsElement) || !details.open) return;
+  const select = details.querySelector("select[data-repository]");
+  if (!select || select.closest("details") !== details) return;
+  const message = select.nextElementSibling;
+  select.setAttribute("aria-busy", "true");
+  message.textContent = "共有リポジトリを取得中…";
+  try {
+    const names = await fetchRepositories();
+    const previous = select.value;
+    select.querySelectorAll("[data-choice]").forEach(option => option.remove());
+    for (const name of names) {
+      if (name === select.options[0].text) continue;
+      const option = new Option(name, name);
+      option.dataset.choice = "";
+      select.add(option);
+    }
+    select.value = previous;
+    if (select.selectedIndex < 0) select.selectedIndex = 0;
+    message.textContent = select.value !== previous ? "選んだリポジトリは候補から外れました。"
+      : names.length ? "" : "共有リポジトリはありません。";
+  } catch {
+    select.querySelectorAll("[data-choice]").forEach(option => option.remove());
+    message.textContent = "共有リポジトリを取得できません。閉じて開くと再取得できます。";
+  } finally {
+    select.removeAttribute("aria-busy");
+  }
+}, true);
+</script>"""
+
+
 def _ops_html(task: dict, number: int, identities: list, all_tasks: list,
               numbers: dict, tab: str) -> str:
     """タスク詳細内の操作フォーム（状態変更・編集・統合）。"""
@@ -148,10 +216,7 @@ def _ops_html(task: dict, number: int, identities: list, all_tasks: list,
         )
         merge_html = (
             '<details><summary>統合</summary>'
-            f'<form class="op" method="post" action="/tasks/{tid}/merge"'
-            ' onsubmit="return confirm('
-            "'このタスクを統合先へ統合し、アーカイブします。よろしいですか？'"
-            ')">'
+            f'<form class="op" data-merge method="post" action="/tasks/{tid}/merge">'
             f'<input type="hidden" name="tab" value="{tab}">'
             f'<label>統合先 <select name="target_id">{target_opts}</select>'
             "</label>"
@@ -169,6 +234,16 @@ def _ops_html(task: dict, number: int, identities: list, all_tasks: list,
             '<label>分離する作業の説明<textarea name="description"></textarea></label>'
             '<p>新しいタスクは未着手で作成し、担当・期限・案件・優先度・関連文書を引き継ぎます。</p>'
             '<button type="submit">分離して保存</button></form></details>'
+        )
+    result_html = ""
+    if task["status"] == "done" or task.get("completion_result"):
+        result_html = (
+            f'<form class="edit" method="post" action="/tasks/{tid}/result">'
+            f'<input type="hidden" name="revision" value="{html.escape(task["updated_at"])}">'
+            f'<input type="hidden" name="tab" value="{tab}">'
+            '<label>完了結果（任意）<textarea name="completion_result" rows="3">\n'
+            f'{html.escape(task.get("completion_result") or "")}</textarea></label>'
+            '<button type="submit">結果を保存</button></form>'
         )
     complete_html = ""
     if task["status"] in ACTIVE_STATUSES:
@@ -193,13 +268,15 @@ def _ops_html(task: dict, number: int, identities: list, all_tasks: list,
         "</label>"
         f'<label>期限 <input type="date" name="due_at" value="{due_val}">'
         "</label>"
-        f'<label>プロジェクト <input type="text" name="project"'
-        f' value="{html.escape(task.get("project") or "", quote=True)}">'
-        "</label>"
+        f'{_project_select(task.get("project"))}'
         f'<label>優先度 <select name="priority">{prio_opts}</select></label>'
         '<button type="submit">保存</button></form></details>'
-        f"{merge_html}{split_html}</div>"
+        f"{merge_html}{split_html}{result_html}</div>"
     )
+
+
+def _owner_label(name: str) -> str:
+    return "田子森" if name in ("manatago", "manatago（田子森）") else name
 
 
 def _task_html(task: dict, number: int, owners: dict, today,
@@ -217,10 +294,12 @@ def _task_html(task: dict, number: int, owners: dict, today,
     desc = task.get("description")
     desc_html = f'<p class="desc">{html.escape(desc)}</p>' if desc else ""
     done_cls = " done" if status == "done" else ""
+    row_id = html.escape(task["id"], quote=True)
+    label = html.escape(f'#{number} {task["title"]}', quote=True)
     return (
-        f'<details class="task{done_cls}">'
+        f'<details class="task{done_cls}" data-task-id="{row_id}" data-task-label="{label}">'
         f'<summary><span class="row-title"><span class="tnum">{number}</span>'
-        f'{html.escape(task["title"])}</span><span class="row-owner" title="{owner}">担当：{owner}</span>{badge}</summary>'
+        f'{html.escape(task["title"])}</span><span class="row-owner" title="{owner}"><span class="sr-only">担当：</span>{owner}</span>{badge}</summary>'
         f'<div class="task-detail"><strong>{html.escape(task["title"])}</strong>'
         f'<div class="meta"><span>担当：{owner}</span>'
         f"<span>{_due_label(task, today)}</span>"
@@ -276,6 +355,62 @@ def _research_sidebar() -> str:
     )
 
 
+_DRAG_MERGE_SCRIPT = """<script>
+(() => {
+  let source = null;
+  for (const row of document.querySelectorAll("[data-task-id]")) {
+    const form = row.querySelector("form[data-merge]");
+    if (form) {
+      const summary = row.firstElementChild;
+      summary.draggable = true;
+      summary.addEventListener("dragstart", event => {
+        source = row;
+        event.dataTransfer.effectAllowed = "move";
+        event.dataTransfer.setData("application/x-twinsworks-task", row.dataset.taskId);
+      });
+      summary.addEventListener("dragend", () => {
+        source = null;
+        document.querySelector(".merge-target")?.classList.remove("merge-target");
+      });
+      form.addEventListener("submit", event => {
+        const target = form.elements.target_id.selectedOptions[0].textContent;
+        if (!window.confirm(row.dataset.taskLabel + " を " + target + " に統合します。元のタスクをアーカイブしますか？")) {
+          event.preventDefault();
+        }
+      });
+    }
+
+    // メニューで選べる宛先だけにドロップできる。
+    function destination() {
+      if (!source || source === row) return null;
+      const select = source.querySelector("form[data-merge]").elements.target_id;
+      return select.querySelector('option[value="' + CSS.escape(row.dataset.taskId) + '"]') ? select : null;
+    }
+    row.addEventListener("dragover", event => {
+      if (!destination()) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "move";
+      row.classList.add("merge-target");
+    });
+    row.addEventListener("dragleave", event => {
+      if (!row.contains(event.relatedTarget)) row.classList.remove("merge-target");
+    });
+    row.addEventListener("drop", event => {
+      row.classList.remove("merge-target");
+      const select = destination();
+      if (!select) return;
+      event.preventDefault();
+      source = null;
+      const previous = select.value;
+      select.value = row.dataset.taskId;
+      select.form.requestSubmit();
+      select.value = previous;
+    });
+  }
+})();
+</script>"""
+
+
 _PAGE = """<!DOCTYPE html>
 <html lang="ja">
 <head>
@@ -320,15 +455,18 @@ _PAGE = """<!DOCTYPE html>
   .filters {{ display:flex; gap:8px; flex-wrap:wrap; align-items:center; }}
   .filters select {{ width:auto; }}
   .task {{ border-bottom:1px solid var(--line); }}
-  .task > summary {{ display:flex; gap:.6rem; align-items:center; min-height:44px; padding:6px 4px; cursor:pointer; list-style:none; }}
+  .task > summary {{ display:grid; grid-template-columns:16px minmax(0, 1fr) clamp(3.5rem, 16%, 8rem) 5.2rem; gap:.6rem; align-items:center; min-height:44px; padding:6px 4px; cursor:pointer; list-style:none; }}
   .task > summary::-webkit-details-marker {{ display:none; }}
   .task > summary::before {{ content:""; width:7px; height:7px; flex:none; border:solid currentColor;
     border-width:0 1.5px 1.5px 0; transform:rotate(-45deg); margin:0 4px; }}
   .task[open] > summary::before {{ transform:rotate(45deg); }}
+  .task.merge-target {{ outline:2px solid var(--open); outline-offset:-2px; background:#eef2ff; }}
   .task > summary:hover {{ background:#f3f4f6; }}
   .task > summary:focus-visible {{ outline:2px solid var(--open); outline-offset:-2px; }}
   .row-title {{ flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-weight:600; }}
-  .row-owner {{ max-width:34%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px; color:var(--muted); }}
+  .sr-only {{ position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }}
+  .task > summary > .badge {{ justify-self:end; }}
+  .row-owner {{ text-align:left; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px; color:var(--muted); }}
   .task.done .row-title {{ color:var(--muted); }}
   .task-detail {{ padding:8px 12px 16px; overflow-wrap:anywhere; }}
   .task-detail select, .task-detail input, .task-detail textarea {{ max-width:100%; }}
@@ -390,6 +528,8 @@ _PAGE = """<!DOCTYPE html>
 </main>
 </div>
 </div>
+{repository_script}
+{drag_merge_script}
 </body>
 </html>"""
 
@@ -414,8 +554,12 @@ def dashboard(tab: str | None = None, status: str | None = None,
     today = now.astimezone(JST).date()
     with _readonly():
         all_tasks = minutes_match.dashboard_tasks()
-        identities = services.identities_list()
+        identities = [
+            {**identity, "name": _owner_label(identity["name"])}
+            for identity in services.identities_list()
+        ]
         candidates = services.candidates_list() if tab == "candidates" else []
+    owner = _owner_label(owner) if owner else owner
     owners = {i["id"]: i["name"] for i in identities}
     # 台帳番号は登録順（created_at 順）で固定する。タブ・絞り込みでは変わらない。
     numbers = {t["id"]: n for n, t in enumerate(all_tasks, start=1)}
@@ -512,6 +656,7 @@ def dashboard(tab: str | None = None, status: str | None = None,
         ) or '<p class="empty">条件に合う候補がありません。</p>'
 
     return _PAGE.format(
+        drag_merge_script=_DRAG_MERGE_SCRIPT,
         sidebar=_research_sidebar(),
         counts=counts_html,
         tabs=tabs_html,
@@ -523,6 +668,7 @@ def dashboard(tab: str | None = None, status: str | None = None,
             project or "",
         ),
         tasks_html=tasks_html,
+        repository_script=_REPOSITORY_SCRIPT,
     )
 
 
@@ -639,12 +785,12 @@ def _back(tab: str | None) -> RedirectResponse:
     return RedirectResponse(target, status_code=303)
 
 
-def _error(message: str) -> HTMLResponse:
+def _error(message: str, status_code: int = 400) -> HTMLResponse:
     return HTMLResponse(
         "<!DOCTYPE html><html lang=\"ja\"><head><meta charset=\"utf-8\">"
         f"<title>エラー</title></head><body><p>{html.escape(message)}</p>"
         '<p><a href="/">タスク一覧へ戻る</a></p></body></html>',
-        status_code=400,
+        status_code=status_code,
     )
 
 
@@ -659,12 +805,12 @@ def task_status(task_id: str, status: str = Form(...),
     return _back(tab)
 
 
-@router.post("/tasks/{task_id}/edit")
+@router.post("/tasks/{task_id}/edit", dependencies=[Depends(_check_project_form)])
 def task_edit(task_id: str, title: str = Form(...),
               description: str = Form(""),
               owner_identity_id: str = Form(""),
               due_at: str = Form(""),
-              project: str = Form(""),
+              repository: str = Form(""),
               priority: str = Form("normal"),
               tab: str = Form("active")):
     due = f"{due_at}T00:00:00+09:00" if due_at else ""
@@ -673,8 +819,21 @@ def task_edit(task_id: str, title: str = Form(...),
             services.tasks_update(
                 task_id, title=title, description=description,
                 owner_identity_id=owner_identity_id, due_at=due,
-                project=project, priority=priority,
+                project=project_repositories.project_change(repository), priority=priority,
             )
+    except ValueError as e:
+        return _error(str(e))
+    return _back(tab)
+
+
+@router.post("/tasks/{task_id}/result")
+def task_result(task_id: str, revision: datetime = Form(...),
+                completion_result: str = Form(""), tab: str = Form("done")):
+    try:
+        with _writeable():
+            services.tasks_update(task_id, completion_result=completion_result, revision=revision)
+    except services.TaskRevisionConflict as e:
+        return _error(str(e), status_code=409)
     except ValueError as e:
         return _error(str(e))
     return _back(tab)
@@ -729,7 +888,7 @@ def _candidate_html(c, identities, all_tasks, numbers, selected_status, suggesti
               else esc(link))
     return (
         f'<details class="task"><summary><span class="row-title">{esc(c["title"])}</span>'
-        f'<span class="row-owner" title="{owner}">担当：{owner}</span>'
+        f'<span class="row-owner" title="{owner}"><span class="sr-only">担当：</span>{owner}</span>'
         f'<span class="badge st-open">{CANDIDATE_STATES[c["state"]]}</span></summary><div class="task-detail">{source}'
         f'<div class="ops"><form class="edit" method="post" action="/candidates/{c["id"]}">'
         f'<input type="hidden" name="revision" value="{c["revision"]}">'
@@ -738,7 +897,7 @@ def _candidate_html(c, identities, all_tasks, numbers, selected_status, suggesti
         f'<label>説明<textarea name="description">{esc(c["description"])}</textarea></label>'
         f'<label>担当<select name="owner"><option value="">未定</option>{owner_options}</select></label>'
         f'<label>期限<input type="date" name="due" value="{date}"></label>'
-        f'<label>プロジェクト<input name="project" value="{esc(c["project"])}"></label>'
+        f'{_project_select(c["project"])}'
         f'{suggestion_html}'
         f'<label>確定先<select name="target_id"><option value="">選択してください</option>'
         f'<option value="new">新規タスク</option>{target_options}</select></label>'
@@ -750,17 +909,17 @@ def _candidate_html(c, identities, all_tasks, numbers, selected_status, suggesti
     )
 
 
-@router.post("/candidates/{candidate_id}")
+@router.post("/candidates/{candidate_id}", dependencies=[Depends(_check_project_form)])
 def candidate_action(candidate_id: str, revision: int = Form(...), action: str = Form(...),
                      title: str = Form(...), description: str = Form(""), owner: str = Form(""),
-                     project: str = Form(""), due: str = Form(""), target_id: str = Form(""),
+                     repository: str = Form(""), due: str = Form(""), target_id: str = Form(""),
                      filter_state: str = Form("")):
     try:
         if action == "confirmed" and not target_id:
             raise ValueError("新規タスクまたは追記先を選択してください。")
         with _writeable():
             services.candidates_decide(candidate_id, revision, action, title, description, owner or None,
-                                       project, f"{due}T00:00:00+09:00" if due else None,
+                                       project_repositories.project_change(repository), f"{due}T00:00:00+09:00" if due else None,
                                        None if target_id == "new" else target_id)
     except ValueError as exc:
         return _error(str(exc))

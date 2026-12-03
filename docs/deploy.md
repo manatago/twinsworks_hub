@@ -6,8 +6,9 @@
 git clone https://github.com/manatago/twinsworks_hub.git
 cd twinsworks_hub
 cp .env.example .env   # パスワード等を設定する（.env は Git に入れない）
-docker compose up -d --build
-bash scripts/apply_migrations.sh
+docker compose build app worker
+docker compose up -d --wait db
+bash scripts/apply_migrations.sh && docker compose up -d --no-deps app worker
 ```
 
 - イメージビルドはデプロイ先で行う（Mac の ARM と VPS の x86 でアーキテクチャが違うため）
@@ -26,6 +27,7 @@ bash scripts/backup_db.sh   # backups/ にダンプを出す（Git 管理外）
 
 ```bash
 git pull
-docker compose up -d --build
-bash scripts/apply_migrations.sh
+docker compose build app worker
+docker compose up -d --wait db
+bash scripts/apply_migrations.sh && docker compose up -d --no-deps app worker
 ```

@@ -173,13 +173,13 @@ check("dashboard status applied", a_now.get("status") == "in_progress",
 st = dash_post_status(f"/tasks/{a['id']}/edit",
                       {"title": "テストA改2", "description": "画面から編集",
                        "owner_identity_id": "", "due_at": "",
-                       "project": "テスト2", "priority": "low",
+                       "repository": "", "priority": "low",
                        "tab": "active"})
 check("dashboard edit POST 303", st == 303, str(st))
 a_now = tool("tasks.get", {"task_id": a["id"]})
 check("dashboard edit applied",
       a_now.get("title") == "テストA改2"
-      and a_now.get("project") == "テスト2"
+      and a_now.get("project") == "テスト"
       and a_now.get("priority") == "low", str(a_now))
 c = tool("tasks.create", {"title": "テストC（画面統合元）",
                           "project": "テスト2"})
@@ -189,6 +189,16 @@ check("dashboard merge POST 303", st == 303, str(st))
 c_now = tool("tasks.get", {"task_id": c["id"]})
 check("dashboard merge applied", c_now.get("status") == "archived",
       str(c_now.get("status")))
+
+# 同じ完了タスクを開いた二人のうち後から保存した古いフォームは競合になる。
+completed = tool("tasks.update_status", {"task_id": a["id"], "status": "done"})
+result_form = {"revision": completed["updated_at"], "tab": "done"}
+result_path = f"/tasks/{a['id']}/result"
+first = dash_post_status(result_path, {**result_form, "completion_result": "先に保存"})
+second = dash_post_status(result_path, {**result_form, "completion_result": "古い画面"})
+saved = tool("tasks.get", {"task_id": a["id"]})
+check("dashboard rejects stale completion result", first == 303 and second == 409)
+check("first completion result survives stale save", saved.get("completion_result") == "先に保存")
 
 print(f"\n{passed} passed, {failed} failed")
 raise SystemExit(1 if failed else 0)

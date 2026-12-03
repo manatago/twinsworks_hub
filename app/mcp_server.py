@@ -63,14 +63,15 @@ def tasks_update(task_id: str, title: str | None = None,
                  owner_identity_id: str | None = None,
                  due_at: str | None = None,
                  project: str | None = None,
-                 priority: str | None = None) -> dict:
+                 priority: str | None = None,
+                 completion_result: str | None = None) -> dict:
     """タスクの項目を修正する。渡した項目だけが変わる。
     due_at / owner_identity_id / project は空文字列で未設定に戻す。
     状態の変更は tasks.update_status を使う。（要 tasks:write）"""
     return services.tasks_update(
         task_id, title=title, description=description,
         owner_identity_id=owner_identity_id, due_at=due_at,
-        project=project, priority=priority,
+        project=project, priority=priority, completion_result=completion_result,
     )
 
 
