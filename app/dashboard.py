@@ -125,6 +125,7 @@ def _project_select(current: str | None) -> str:
         '<div data-repository-field><label>プロジェクト <select name="repository" data-repository>'
         f'<option value="">{current_label}</option>{clear}</select></label> '
         '<button type="button" data-repository-refresh>候補を更新</button> '
+        '<small data-withdrawn role="alert" hidden>選んだリポジトリは候補から外れました。選び直してください。</small> '
         '<small role="status"></small></div>'
     )
 
@@ -148,13 +149,16 @@ _REPOSITORY_SCRIPT = """<script>
       select.add(option);
     }
     select.value = previous;
-    let message = "";
-    if (select.selectedIndex < 0) {
-      select.selectedIndex = 0;
-      message = "選んだリポジトリは候補から外れました。";
-      field.dataset.withdrawn = "true";
+    const warning = field.querySelector("[data-withdrawn]");
+    warning.hidden = select.selectedIndex >= 0;
+    if (!warning.hidden) {
+      const missing = new Option(previous + "（候補外）", previous, false, true);
+      missing.dataset.choice = "";
+      missing.dataset.missing = "";
+      select.add(missing);
     }
-    if (field.dataset.withdrawn) message = "選んだリポジトリは候補から外れました。";
+    select.setCustomValidity(warning.hidden ? "" : warning.textContent);
+    let message = "";
     if (data.failed) message += "同期に失敗しました。PCで再試行します。";
     else if (!data.synced_at) message += "初回同期待ち。";
     if (data.requested > data.completed) {
@@ -188,7 +192,14 @@ _REPOSITORY_SCRIPT = """<script>
         event.target.querySelector("[data-repository-field]")) update();
   }, true);
   document.addEventListener("change", event => {
-    if (event.target.matches("[data-repository]")) delete event.target.closest("[data-repository-field]").dataset.withdrawn;
+    const select = event.target;
+    if (!select.matches("[data-repository]")) return;
+    const missing = select.querySelector("[data-missing]");
+    if (missing && !missing.selected) {
+      missing.remove();
+      select.setCustomValidity("");
+      select.closest("[data-repository-field]").querySelector("[data-withdrawn]").hidden = true;
+    }
   });
   document.addEventListener("click", async event => {
     const button = event.target.closest("[data-repository-refresh]");
@@ -256,7 +267,7 @@ def _ops_html(task: dict, identities: list, tab: str) -> str:
             f'<input type="hidden" name="tab" value="{tab}">'
             '<input type="hidden" name="target_id">'
             '<button type="button" data-merge-choose aria-haspopup="dialog" hidden>統合先を選ぶ</button>'
-            '</form>'
+            f'<noscript><a href="/tasks/{tid}/merge?tab={tab}">統合先を選ぶ</a></noscript></form>'
         )
     split_html = ""
     if task["status"] != "archived":
@@ -950,6 +961,45 @@ def task_result(task_id: str, revision: datetime = Form(...),
     except ValueError as e:
         return _error(str(e))
     return _back(tab)
+
+
+@router.get("/tasks/{task_id}/merge", response_class=HTMLResponse)
+def merge_preview(task_id: str, target_id: str | None = None, tab: str = "active"):
+    """スクリプト無効時も、同じ統合処理へ進む前に宛先と方向を確認する。"""
+    tab = "done" if tab == "done" else "active"
+    with _readonly():
+        tasks = minutes_match.dashboard_tasks()
+    labels = {t["id"]: f'#{number} {html.escape(t["title"])}'
+              for number, t in enumerate(tasks, start=1)}
+    source = next((t for t in tasks if t["id"] == task_id), None)
+    if not source or source["status"] == "archived":
+        return _error("このタスクからは統合できません。")
+    targets = {t["id"]: labels[t["id"]] for t in tasks
+               if t["id"] != task_id and t["status"] not in ("archived", "excluded")}
+    if target_id is None:
+        title = "統合先を選ぶ"
+        links = "".join(
+            f'<li><a href="?tab={tab}&amp;target_id={html.escape(tid)}">{label}</a></li>'
+            for tid, label in targets.items()
+        )
+        actions = f"<ul>{links}</ul>" if links else "<p>統合できる宛先がありません。</p>"
+    elif target_id in targets:
+        title = "統合の確認"
+        actions = (
+            f'<p>統合先：{targets[target_id]}</p><p>元のタスクはアーカイブされます。</p>'
+            f'<form method="post" action="/tasks/{html.escape(task_id)}/merge">'
+            f'<input type="hidden" name="target_id" value="{html.escape(target_id)}">'
+            f'<input type="hidden" name="tab" value="{tab}">'
+            '<button type="submit">統合する</button></form>'
+        )
+    else:
+        return _error("このタスクを統合先に選択できません。")
+    return (
+        '<!doctype html><html lang="ja"><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        f'<title>{title}</title><main><h1>{title}</h1><p>統合元：{labels[task_id]}</p>{actions}'
+        f'<a href="/?tab={tab}">キャンセル</a></main></html>'
+    )
 
 
 @router.post("/tasks/{task_id}/merge")

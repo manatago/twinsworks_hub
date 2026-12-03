@@ -3,6 +3,8 @@
 from unittest.mock import patch
 from urllib.parse import parse_qs
 
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from playwright.sync_api import sync_playwright
 
 from app import dashboard
@@ -88,6 +90,34 @@ def run():
         done.drag_to(archived)
         archived.drag_to(done)
         assert len(prompts) == 4 and len(posts) == 3
+        app = FastAPI()
+        app.include_router(dashboard.router)
+        client = TestClient(app)
+        plain = browser.new_page(java_script_enabled=False)
+        def serve_plain(route):
+            req = route.request
+            result = client.request(req.method, req.url, content=req.post_data,
+                                    headers=req.headers, follow_redirects=False)
+            route.fulfill(status=result.status_code, headers=dict(result.headers), body=result.content)
+
+        plain.route("http://dashboard.test/**", serve_plain)
+        with patch.object(dashboard.minutes_match, "dashboard_tasks", return_value=tasks), \
+             patch.object(dashboard.services, "identities_list", return_value=[]), \
+             patch.object(dashboard.services, "tasks_merge") as write:
+            plain.goto("http://dashboard.test/?tab=active")
+            plain.locator("[data-task-id=a] > summary").click()
+            plain.get_by_role("link", name="統合先を選ぶ").click(timeout=2000)
+            assert not plain.get_by_role("link", name="#1 元の作業").count()
+            assert not plain.get_by_role("link", name="#4 過去の作業").count()
+            assert not plain.get_by_role("link", name="#5 対象外").count()
+            plain.get_by_role("link", name="#6 済んだ作業").click()
+            assert "#1 元の作業" in plain.locator("main").inner_text()
+            assert "#6 済んだ作業" in plain.locator("main").inner_text()
+            write.assert_not_called()
+            plain.get_by_role("button", name="統合する").click()
+            write.assert_called_once_with("a", "d")
+            assert client.get("/tasks/a/merge?target_id=skip").status_code == 400
+            assert client.get("/tasks/old/merge").status_code == 400
         browser.close()
 
 
