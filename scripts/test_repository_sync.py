@@ -1,6 +1,7 @@
 """隔離したPostgreSQLで世代管理・待ち受け・候補保持を検証する。"""
 import os
 import time
+from threading import Event
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -14,6 +15,7 @@ from psycopg.conninfo import make_conninfo
 from psycopg.sql import Identifier, SQL
 
 from app import project_repositories as projects
+from scripts import sync_project_repositories as worker
 
 URL = os.environ.get("MINUTES_TEST_DATABASE_URL")
 MIGRATION = Path(__file__).resolve().parents[1] / "db/migrations/0009_repository_sync.sql"
@@ -76,6 +78,37 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(state["repositories"], [])
         self.assertIsNotNone(state["synced_at"])
         self.assertEqual(state["completed"], state["requested"])
+
+    def test_heartbeat_keeps_only_the_current_collection_online(self):
+        generation = self.wait()
+        with projects.db.connect() as conn:
+            conn.execute("UPDATE project_repository_sync SET last_seen = now() - interval '2 minutes'")
+        for current, online in ((generation - 1, False), (generation, True)):
+            response = self.client.post(self.base + "/sync/heartbeat", params={"generation": current})
+            self.assertEqual(response.status_code, 200)
+            state = projects.snapshot()
+            self.assertEqual(state["online"], online)
+            self.assertLess(state["completed"], generation)
+
+    def test_worker_reports_progress_before_publishing_slow_collection(self):
+        heartbeat_received = Event()
+        rows = [{"id": 1, "name": "owner/repo"}]
+
+        def collect():
+            if not heartbeat_received.wait(timeout=3):
+                self.fail("worker did not send a heartbeat")
+            return rows
+
+        class Hub:
+            def post(inner, path, **kwargs):
+                reply = self.client.post(self.base + "/" + path, **kwargs)
+                if path == "sync/heartbeat" and reply.is_success:
+                    heartbeat_received.set()
+                return reply
+
+        with patch.object(worker, "HEARTBEAT_SECONDS", .02), patch.object(worker, "collect", collect):
+            self.assertTrue(worker.synchronize(Hub(), force=True))
+        self.assertEqual(projects.snapshot()["repositories"], rows)
 
     def test_idle_poll_wakes_for_button(self):
         self.assertTrue(self.submit(self.wait(), []))

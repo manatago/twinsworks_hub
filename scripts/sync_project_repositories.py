@@ -3,11 +3,13 @@ import logging
 import os
 import subprocess
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import httpx
+
+HEARTBEAT_SECONDS = 30
 
 
 class RepositoryLookupError(ValueError):
@@ -62,7 +64,11 @@ def synchronize(client: httpx.Client, force: bool):
     if generation is None:
         return False
     try:
-        rows = collect()
+        with ThreadPoolExecutor(max_workers=1) as collector:
+            job = collector.submit(collect)
+            while not wait([job], timeout=HEARTBEAT_SECONDS).done:
+                client.post("sync/heartbeat", params={"generation": generation}).raise_for_status()
+            rows = job.result()
     except (OSError, subprocess.SubprocessError, httpx.HTTPError, ValueError, KeyError, TypeError):
         client.post("sync/result", json={"generation": generation, "repositories": None}).raise_for_status()
         raise

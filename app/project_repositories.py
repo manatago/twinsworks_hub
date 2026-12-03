@@ -97,6 +97,16 @@ async def wait_for_work(force: bool = False):
     return {"generation": row[0] if row else None}
 
 
+@router.post("/sync/heartbeat", dependencies=[Depends(require_sync_key)])
+def heartbeat(generation: int):
+    with db.connect() as conn:
+        conn.execute("""
+            UPDATE project_repository_sync SET last_seen = now()
+             WHERE singleton AND claimed = %s AND completed < claimed
+        """, (generation,))
+    return {"ok": True}
+
+
 class Repository(BaseModel):
     id: int = Field(gt=0, strict=True)
     name: str = Field(max_length=180, pattern=r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
