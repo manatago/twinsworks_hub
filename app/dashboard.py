@@ -884,7 +884,8 @@ def _require_dashboard_origin(request: Request):
         valid = site == "same-origin"
     else:
         origin = request.headers.get("origin")
-        valid = origin == f"{request.url.scheme}://{request.url.netloc}"
+        expected = os.environ.get("DASHBOARD_PUBLIC_ORIGIN") or f"{request.url.scheme}://{request.url.netloc}"
+        valid = origin == expected
     if not valid:
         raise HTTPException(403, "タスク一覧から登録してください。")
 
