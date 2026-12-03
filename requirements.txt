@@ -1,5 +1,5 @@
 fastapi
 uvicorn[standard]
-psycopg[binary]
+psycopg[binary]>=3.2.4
 mcp<2
 httpx

@@ -19,7 +19,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 
 from . import auth, minutes_match, project_repositories, services
 
@@ -28,6 +28,7 @@ READ_SCOPES = ["tasks:read", "identities:read", "documents:read"]
 WRITE_SCOPES = READ_SCOPES + ["tasks:write"]
 
 router = APIRouter()
+router.include_router(project_repositories.router)
 
 STATUS_LABELS = {
     "open": "未着手",
@@ -121,62 +122,93 @@ def _project_select(current: str | None) -> str:
     current_label = html.escape(current or "未設定")
     clear = '<option value="@clear">未設定にする</option>' if current else ""
     return (
-        '<label>プロジェクト <select name="repository" data-repository>'
-        f'<option value="">{current_label}</option>{clear}</select>'
-        '<small role="status"></small></label>'
+        '<div data-repository-field><label>プロジェクト <select name="repository" data-repository>'
+        f'<option value="">{current_label}</option>{clear}</select></label> '
+        '<button type="button" data-repository-refresh>候補を更新</button> '
+        '<small role="status"></small></div>'
     )
 
 
-@router.get("/projects/repositories")
-def repository_options():
-    headers = {"Cache-Control": "no-store"}
-    try:
-        return JSONResponse(project_repositories.load_repositories(), headers=headers)
-    except project_repositories.RepositoryLookupError as exc:
-        return JSONResponse({"detail": str(exc)}, status_code=503, headers=headers)
-
-
 _REPOSITORY_SCRIPT = """<script>
-let pendingRepositories;
-function fetchRepositories() {
-  if (!pendingRepositories) {
-    pendingRepositories = fetch("/projects/repositories", {cache: "no-store"})
-      .then(response => {
-        if (!response.ok) throw new Error();
-        return response.json();
-      }).finally(() => { pendingRepositories = null; });
+(() => {
+  const endpoint = "/projects/repositories";
+  let loading = null, timer;
+  function fields() {
+    return [...document.querySelectorAll("[data-repository-field]")].filter(field =>
+      !field.closest("details:not([open])"));
   }
-  return pendingRepositories;
-}
-document.addEventListener("toggle", async event => {
-  const details = event.target;
-  if (!(details instanceof HTMLDetailsElement) || !details.open) return;
-  const select = details.querySelector("select[data-repository]");
-  if (!select || select.closest("details") !== details) return;
-  const message = select.nextElementSibling;
-  select.setAttribute("aria-busy", "true");
-  message.textContent = "共有リポジトリを取得中…";
-  try {
-    const names = await fetchRepositories();
+  function show(field, data) {
+    const select = field.querySelector("select");
     const previous = select.value;
     select.querySelectorAll("[data-choice]").forEach(option => option.remove());
-    for (const name of names) {
-      if (name === select.options[0].text) continue;
-      const option = new Option(name, name);
+    for (const repo of data.repositories) {
+      if (repo.name === select.options[0].text) continue;
+      const option = new Option(repo.name, repo.name);
       option.dataset.choice = "";
       select.add(option);
     }
     select.value = previous;
-    if (select.selectedIndex < 0) select.selectedIndex = 0;
-    message.textContent = select.value !== previous ? "選んだリポジトリは候補から外れました。"
-      : names.length ? "" : "共有リポジトリはありません。";
-  } catch {
-    select.querySelectorAll("[data-choice]").forEach(option => option.remove());
-    message.textContent = "共有リポジトリを取得できません。閉じて開くと再取得できます。";
-  } finally {
-    select.removeAttribute("aria-busy");
+    let message = "";
+    if (select.selectedIndex < 0) {
+      select.selectedIndex = 0;
+      message = "選んだリポジトリは候補から外れました。";
+      field.dataset.withdrawn = "true";
+    }
+    if (field.dataset.withdrawn) message = "選んだリポジトリは候補から外れました。";
+    if (data.failed) message += "同期に失敗しました。PCで再試行します。";
+    else if (!data.synced_at) message += "初回同期待ち。";
+    if (data.requested > data.completed) {
+      message += data.online ? "更新中…" : "PCの接続待ち。";
+    } else if (!data.repositories.length) message += "共有リポジトリはありません。";
+    if (data.synced_at) message += "最終同期 " + new Date(data.synced_at).toLocaleString("ja-JP");
+    field.querySelector("[role=status]").textContent = message;
   }
-}, true);
+  async function update() {
+    clearTimeout(timer);
+    if (!fields().length) return;
+    try {
+      if (!loading) loading = fetch(endpoint + "/status", {cache:"no-store"}).then(r => {
+        if (!r.ok) throw new Error();
+        return r.json();
+      }).finally(() => {loading = null;});
+      const data = await loading;
+      fields().forEach(field => show(field, data));
+      if (data.requested > data.completed) schedule(2000);
+    } catch {
+      fields().forEach(f => {f.querySelector("[role=status]").textContent = "同期状態を取得できません。";});
+      schedule(5000);
+    }
+  }
+  function schedule(delay) {
+    clearTimeout(timer);
+    if (fields().length) timer = setTimeout(update, delay);
+  }
+  document.addEventListener("toggle", event => {
+    if (event.target instanceof HTMLDetailsElement && event.target.open &&
+        event.target.querySelector("[data-repository-field]")) update();
+  }, true);
+  document.addEventListener("change", event => {
+    if (event.target.matches("[data-repository]")) delete event.target.closest("[data-repository-field]").dataset.withdrawn;
+  });
+  document.addEventListener("click", async event => {
+    const button = event.target.closest("[data-repository-refresh]");
+    if (!button) return;
+    button.disabled = true;
+    try {
+      const response = await fetch(endpoint + "/refresh", {
+        method:"POST", headers:{"X-Requested-With":"fetch"}
+      });
+      if (!response.ok) throw new Error();
+      // A status request started before the POST could return an older generation.
+      if (loading) await loading.catch(() => {});
+      await update();
+    } catch {
+      button.parentElement.querySelector("[role=status]").textContent = "更新を要求できません。もう一度お試しください。";
+    } finally {
+      button.disabled = false;
+    }
+  });
+})();
 </script>"""
 
 

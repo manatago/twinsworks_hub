@@ -1,0 +1,15 @@
+[Unit]
+Description=Sync shared GitHub repositories to the Twins Works dashboard
+After=network-online.target
+
+[Service]
+Type=simple
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=REPOSITORY_HUB_URL=https://xvps.tail90c25f.ts.net
+Environment=MINUTES_MCP_KEY_FILE=%h/.config/twinsworks-minutes/mcp.key
+ExecStart=/usr/bin/python3 %h/.local/lib/twinsworks-hub/sync_project_repositories.py
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

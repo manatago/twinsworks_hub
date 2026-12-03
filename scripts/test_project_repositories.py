@@ -5,10 +5,11 @@ from unittest.mock import patch
 import httpx
 
 from app import project_repositories as projects
+from scripts import sync_project_repositories as worker
 
 
 class SharedProjectsTest(unittest.TestCase):
-    def run_with_github(self, *, fail=False, login="MasahikoShinya", selected=None):
+    def run_with_github(self, *, fail=False, login="MasahikoShinya"):
         calls = []
         def github(request):
             self.assertEqual(request.headers["Authorization"], "Bearer test")
@@ -22,36 +23,30 @@ class SharedProjectsTest(unittest.TestCase):
                 names = ["manatago/same", "MasahikoShinya/same", "org/team", "org/private"]
                 if page == 1:
                     names = [f"manatago/test{i}" for i in range(100)]
-                return httpx.Response(200, json=[{"full_name": n, "owner": {"login": n.split("/")[0]}} for n in names])
+                return httpx.Response(200, json=[{"id": page * 1000 + i, "full_name": n, "owner": {"login": n.split("/")[0]}} for i, n in enumerate(names)])
             if path.endswith("/collaborators/manatago"):
                 return httpx.Response(403 if fail else 404 if "/org/private/" in path else 204)
             self.fail(path)
 
         with httpx.Client(base_url="https://api.github.com", transport=httpx.MockTransport(github),
                           headers={"Authorization": "Bearer test"}) as client:
-            result = projects.shared_repositories(client, selected)
+            result = worker.shared_repositories(client)
         return result, calls
 
     def test_all_pages_both_owners_and_org(self):
-        names, _ = self.run_with_github()
+        rows, _ = self.run_with_github()
+        names = [row["name"] for row in rows]
+        self.assertEqual(len({row["id"] for row in rows}), len(rows))
         self.assertEqual(len(names), 103)
         for name in ("manatago/same", "MasahikoShinya/same", "org/team"):
             self.assertIn(name, names)
         self.assertNotIn("org/private", names)
 
     def test_partial_response_not_exposed(self):
-        with self.assertRaises(projects.RepositoryLookupError):
+        with self.assertRaises(httpx.HTTPStatusError):
             self.run_with_github(fail=True)
-        with self.assertRaises(projects.RepositoryLookupError):
+        with self.assertRaises(worker.RepositoryLookupError):
             self.run_with_github(login="other")
-
-    def test_revalidate_only_requested_repo(self):
-        names, calls = self.run_with_github(selected="org/team")
-        self.assertEqual(names, ["org/team"])
-        self.assertEqual([p for p in calls if "collaborators" in p],
-                         ["/repos/org/team/collaborators/manatago"])
-        self.assertEqual(self.run_with_github(selected="org/private")[0], [])
-        self.assertEqual(self.run_with_github(selected="unknown/repo")[0], [])
 
     def test_preserve_and_clear_without_github(self):
         with patch.object(projects, "load_repositories", side_effect=AssertionError):
@@ -105,8 +100,17 @@ class DashboardRepositoryTest(unittest.TestCase):
         self.assertEqual(decide.call_args.args[6], "manatago/same")
         self.assertIsNone(decide.call_args.args[-1])
 
-    def test_unconfigured_endpoint_exposes_no_candidates(self):
-        with patch.dict("os.environ", {"PROJECT_GITHUB_TOKEN": ""}):
+    def test_cached_options_without_any_github_token(self):
+        with patch.object(projects, "load_repositories", return_value=["a/b"]):
             response = self.client.get("/projects/repositories")
-        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json(), ["a/b"])
         self.assertEqual(response.headers["Cache-Control"], "no-store")
+
+    def test_worker_key_required_for_writes(self):
+        with patch("app.auth.authenticate", return_value=None):
+            self.assertEqual(self.client.post("/projects/repositories/sync/wait").status_code, 401)
+        with patch("app.auth.authenticate", return_value={"scopes": ["tasks:write"]}):
+            response = self.client.post("/projects/repositories/sync/result", json={
+                "generation": 1, "repositories": [],
+            })
+            self.assertEqual(response.status_code, 403)
