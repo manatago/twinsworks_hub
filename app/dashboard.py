@@ -263,11 +263,9 @@ def _ops_html(task: dict, identities: list, tab: str) -> str:
     merge_html = ""
     if task["status"] != "archived":
         merge_html = (
-            f'<form class="op" data-merge method="post" action="/tasks/{tid}/merge">'
+            f'<form hidden data-merge method="post" action="/tasks/{tid}/merge">'
             f'<input type="hidden" name="tab" value="{tab}">'
-            '<input type="hidden" name="target_id">'
-            '<button type="button" data-merge-choose aria-haspopup="dialog" hidden>統合先を選ぶ</button>'
-            f'<noscript><a href="/tasks/{tid}/merge?tab={tab}">統合先を選ぶ</a></noscript></form>'
+            '<input type="hidden" name="target_id"></form>'
         )
     split_html = ""
     if task["status"] != "archived":
@@ -347,8 +345,9 @@ def _task_html(task: dict, number: int, owners: dict, today,
     done_cls = " done" if status == "done" else ""
     row_id = html.escape(task["id"], quote=True)
     label = html.escape(f'#{number} {task["title"]}', quote=True)
+    target_attr = ' data-merge-target' if status not in ("archived", "excluded") else ""
     return (
-        f'<details class="task{done_cls}" data-task-id="{row_id}" data-task-label="{label}">'
+        f'<details class="task{done_cls}"{target_attr} data-task-id="{row_id}" data-task-label="{label}">'
         f'<summary><span class="row-title"><span class="tnum">{number}</span>'
         f'{html.escape(task["title"])}</span><span class="row-owner" title="{owner}"><span class="sr-only">担当：</span>{owner}</span>{badge}</summary>'
         f'<div class="task-detail"><strong>{html.escape(task["title"])}</strong>'
@@ -406,74 +405,37 @@ def _research_sidebar() -> str:
     )
 
 
-def _merge_picker(all_tasks, numbers):
-    targets = "".join(
-        f'<button type="button" data-merge-id="{html.escape(t["id"], quote=True)}">'
-        f'#{numbers[t["id"]]} {html.escape(t["title"])}</button>'
-        for t in all_tasks if t["status"] not in ("archived", "excluded")
-    )
-    return (
-        '<p class="note" id="merge-hint" hidden>まとめたいタスクの行を、残したいタスクの行にドラッグすると統合できます。</p>'
-        '<dialog id="merge-picker" aria-labelledby="merge-heading">'
-        '<h2 id="merge-heading">統合先を選ぶ</h2><p data-merge-from></p>'
-        '<form method="dialog"><button autofocus>キャンセル</button></form>'
-        f'<div class="merge-options">{targets}</div></dialog>'
-    )
-
-
 _DRAG_MERGE_SCRIPT = """<script>
 (() => {
-  const picker = document.getElementById("merge-picker");
-  if (!picker) return;
-  const targets = new Map(Array.from(picker.querySelectorAll("[data-merge-id]"),
-    button => [button.dataset.mergeId, button]));
+  const rows = document.querySelectorAll("[data-task-id]");
   let dragging = null;
-  let choosing = null;
   let submitting = false;
 
-  function merge(source, id) {
-    const target = targets.get(id);
-    if (submitting || !source || !target || source.dataset.taskId === id) return;
-    if (!window.confirm(source.dataset.taskLabel + " を " + target.textContent + " に統合します。元のタスクをアーカイブしますか？")) return;
+  function merge(source, target) {
+    if (submitting) return;
+    if (!window.confirm(source.dataset.taskLabel + " を " + target.dataset.taskLabel + " に統合します。元のタスクをアーカイブしますか？")) return;
     submitting = true;
-    if (picker.open) picker.close();
     const form = source.querySelector("[data-merge]");
-    form.elements.target_id.value = id;
+    form.elements.target_id.value = target.dataset.taskId;
     form.requestSubmit();
   }
-  picker.addEventListener("click", event => {
-    const button = event.target.closest("[data-merge-id]");
-    if (button) merge(choosing, button.dataset.mergeId);
-  });
-  picker.addEventListener("close", () => { choosing = null; });
   window.addEventListener("pageshow", () => { submitting = false; });
 
-  for (const row of document.querySelectorAll("[data-task-id]")) {
-    const id = row.dataset.taskId;
-    const choose = row.querySelector("[data-merge-choose]");
-    const onlySelf = targets.size === 1 && targets.has(id);
-    if (choose && targets.size && !onlySelf) {
-      choose.hidden = false;
-      choose.addEventListener("click", () => {
-        choosing = row;
-        for (const [targetId, button] of targets) button.hidden = targetId === id;
-        picker.querySelector("[data-merge-from]").textContent = "統合元：" + row.dataset.taskLabel;
-        picker.showModal();
-      });
-      document.getElementById("merge-hint").hidden = false;
+  for (const row of rows) {
+    if (row.querySelector("[data-merge]")) {
       const summary = row.firstElementChild;
       summary.draggable = true;
       summary.addEventListener("dragstart", event => {
         dragging = row;
         event.dataTransfer.effectAllowed = "move";
-        event.dataTransfer.setData("application/x-twinsworks-task", id);
+        event.dataTransfer.setData("application/x-twinsworks-task", row.dataset.taskId);
       });
       summary.addEventListener("dragend", () => {
         dragging = null;
         document.querySelector(".merge-target")?.classList.remove("merge-target");
       });
     }
-    if (!targets.has(id)) continue;
+    if (!row.hasAttribute("data-merge-target")) continue;
     row.addEventListener("dragover", event => {
       if (!dragging || dragging === row || submitting) return;
       event.preventDefault();
@@ -487,10 +449,12 @@ _DRAG_MERGE_SCRIPT = """<script>
       row.classList.remove("merge-target");
       if (!dragging || dragging === row) return;
       event.preventDefault();
-      merge(dragging, id);
+      merge(dragging, row);
       dragging = null;
     });
   }
+  const hint = document.getElementById("merge-hint");
+  if (hint) hint.hidden = false;
 })();
 </script>"""
 
@@ -544,9 +508,6 @@ _PAGE = """<!DOCTYPE html>
   .task > summary::before {{ content:""; width:7px; height:7px; flex:none; border:solid currentColor;
     border-width:0 1.5px 1.5px 0; transform:rotate(-45deg); margin:0 4px; }}
   .task[open] > summary::before {{ transform:rotate(45deg); }}
-  #merge-picker {{ width:min(32rem, 90vw); max-height:80vh; border:1px solid var(--line); border-radius:12px; padding:18px; }}
-  .merge-options {{ display:grid; gap:4px; margin-top:12px; }}
-  .merge-options button {{ text-align:left; min-height:44px; overflow-wrap:anywhere; }}
   .task.merge-target {{ outline:2px solid var(--open); outline-offset:-2px; background:#eef2ff; }}
   .task > summary:hover {{ background:#f3f4f6; }}
   .task > summary:focus-visible {{ outline:2px solid var(--open); outline-offset:-2px; }}
@@ -611,7 +572,7 @@ _PAGE = """<!DOCTYPE html>
       </select>
       <button class="btn-primary" type="submit" style="padding:7px 14px;font-size:13px;">絞り込む</button>
     </form>
-    {merge_picker}
+    {merge_hint}
     <div style="margin-top:14px;">{tasks_html}</div>
   </section>
   <p class="note">未完了タブの並び順：期限切れ → 48時間以内に期限 → 進行中 → その他（期限順）。完了タブは完了した順（新しい順）です。台帳番号は登録順で固定され、タブや絞り込みでは変わりません。</p>
@@ -760,8 +721,13 @@ def dashboard(tab: str | None = None, status: str | None = None,
             and (not project or c["project"] == project)
         ) or '<p class="empty">条件に合う候補がありません。</p>'
 
+    can_merge = (
+        tab != "candidates"
+        and sum(t["status"] != "archived" for t in tasks) >= 2
+        and any(t["status"] not in ("archived", "excluded") for t in tasks)
+    )
     return _PAGE.format(
-        merge_picker=_merge_picker(all_tasks, numbers) if tab != "candidates" and tasks else "",
+        merge_hint='<p class="note" id="merge-hint" hidden>まとめたいタスクの行を、残したいタスクの行にドラッグ＆ドロップすると統合できます。</p>' if can_merge else "",
         drag_merge_script=_DRAG_MERGE_SCRIPT,
         sidebar=_research_sidebar(),
         counts=counts_html,
