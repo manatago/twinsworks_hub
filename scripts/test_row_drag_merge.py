@@ -20,6 +20,9 @@ def run():
             ("d", "済んだ作業", "done"),
         ]
     ]
+    candidate = dict(id="proposal", title="確定前の作業", state="pending", revision=1,
+                     description="", project="", locator=None, due_at=None,
+                     owner_identity_id=None, suggested_task_ids=[])
     with patch.object(dashboard.minutes_match, "dashboard_tasks", return_value=tasks), \
          patch.object(dashboard.services, "identities_list", return_value=[]):
         app = FastAPI()
@@ -29,7 +32,11 @@ def run():
         assert client.get("/tasks/old/merge").status_code == 400
         preview = client.get("/tasks/a/merge?target_id=b")
         assert preview.status_code == 200 and "#3 残す作業" in preview.text
+        with patch.object(dashboard.services, "candidates_list", return_value=[candidate]):
+            candidate_page = dashboard.dashboard(tab="candidates")
         pages = {tab: dashboard.dashboard(tab=tab) for tab in ("active", "done")}
+        pages["excluded"] = dashboard.dashboard(tab="active", status="excluded")
+        pages["candidates"] = candidate_page
     with sync_playwright() as p:
         browser = p.chromium.launch()
         page = browser.new_page(has_touch=True)
@@ -91,6 +98,13 @@ def run():
         done.drag_to(archived)
         archived.drag_to(done)
         assert len(prompts) == 2 and len(posts) == 1
+        page.goto("http://dashboard.test/excluded")
+        assert page.locator("[data-task-id=skip]").count() == 1
+        assert not page.locator("[data-merge-target], #merge-hint").count()
+        page.goto("http://dashboard.test/candidates")
+        assert page.get_by_text("確定前の作業", exact=True).is_visible()
+        assert not page.locator("[data-merge-target], [draggable=true], [data-merge], #merge-hint").count()
+        assert page.locator('select[name="target_id"] option[value=new]').count() == 1
         plain = browser.new_page(java_script_enabled=False)
         plain.set_content(pages["active"])
         assert not plain.get_by_text("ドラッグ＆ドロップすると統合できます。", exact=False).is_visible()
