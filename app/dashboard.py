@@ -453,6 +453,8 @@ _DRAG_MERGE_SCRIPT = """<script>
       dragging = null;
     });
   }
+  const hint = document.getElementById("merge-hint");
+  if (hint) hint.hidden = false;
 })();
 </script>"""
 
@@ -725,7 +727,7 @@ def dashboard(tab: str | None = None, status: str | None = None,
         and any(t["status"] not in ("archived", "excluded") for t in tasks)
     )
     return _PAGE.format(
-        merge_hint='<p class="note">まとめたいタスクの行を、残したいタスクの行にドラッグ＆ドロップすると統合できます。</p>' if can_merge else "",
+        merge_hint='<p class="note" id="merge-hint" hidden>まとめたいタスクの行を、残したいタスクの行にドラッグ＆ドロップすると統合できます。</p>' if can_merge else "",
         drag_merge_script=_DRAG_MERGE_SCRIPT,
         sidebar=_research_sidebar(),
         counts=counts_html,

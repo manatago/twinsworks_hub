@@ -82,6 +82,9 @@ def run():
         done.drag_to(archived)
         archived.drag_to(done)
         assert len(prompts) == 2 and len(posts) == 1
+        plain = browser.new_page(java_script_enabled=False)
+        plain.set_content(pages["active"])
+        assert not plain.get_by_text("ドラッグ＆ドロップすると統合できます。", exact=False).is_visible()
         browser.close()
 
 
