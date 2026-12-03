@@ -878,7 +878,18 @@ def _error(message: str, status_code: int = 400) -> HTMLResponse:
     )
 
 
-@router.post("/tasks", dependencies=[Depends(_check_project_form)])
+def _require_dashboard_origin(request: Request):
+    site = request.headers.get("sec-fetch-site")
+    if site is not None:
+        valid = site == "same-origin"
+    else:
+        origin = request.headers.get("origin")
+        valid = origin == f"{request.url.scheme}://{request.url.netloc}"
+    if not valid:
+        raise HTTPException(403, "タスク一覧から登録してください。")
+
+
+@router.post("/tasks", dependencies=[Depends(_require_dashboard_origin), Depends(_check_project_form)])
 def task_create(title: str = Form(...), description: str = Form(""),
                 owner_identity_id: UUID | None = Form(None), due_at: date | None = Form(None),
                 repository: str = Form("")):
