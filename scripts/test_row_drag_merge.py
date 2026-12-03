@@ -3,6 +3,8 @@
 from unittest.mock import patch
 from urllib.parse import parse_qs
 
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from playwright.sync_api import sync_playwright
 
 from app import dashboard
@@ -20,6 +22,13 @@ def run():
     ]
     with patch.object(dashboard.minutes_match, "dashboard_tasks", return_value=tasks), \
          patch.object(dashboard.services, "identities_list", return_value=[]):
+        app = FastAPI()
+        app.include_router(dashboard.router)
+        client = TestClient(app)
+        assert client.get("/tasks/a/merge?target_id=skip").status_code == 400
+        assert client.get("/tasks/old/merge").status_code == 400
+        preview = client.get("/tasks/a/merge?target_id=b")
+        assert preview.status_code == 200 and "#3 残す作業" in preview.text
         pages = {tab: dashboard.dashboard(tab=tab) for tab in ("active", "done")}
     with sync_playwright() as p:
         browser = p.chromium.launch()
@@ -67,6 +76,7 @@ def run():
         assert not page.locator('a[href*="/merge"], [data-merge-choose], #merge-picker').count()
 
         page.goto("http://dashboard.test/done")
+        assert not page.get_by_text("ドラッグ＆ドロップすると統合できます。", exact=False).count()
         archived = page.locator(".task > summary").filter(has_text="過去の作業")
         done = page.locator(".task > summary").filter(has_text="済んだ作業")
         done.drag_to(archived)

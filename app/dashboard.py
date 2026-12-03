@@ -719,8 +719,13 @@ def dashboard(tab: str | None = None, status: str | None = None,
             and (not project or c["project"] == project)
         ) or '<p class="empty">条件に合う候補がありません。</p>'
 
+    can_merge = (
+        tab != "candidates"
+        and sum(t["status"] != "archived" for t in tasks) >= 2
+        and any(t["status"] not in ("archived", "excluded") for t in tasks)
+    )
     return _PAGE.format(
-        merge_hint='<p class="note">まとめたいタスクの行を、残したいタスクの行にドラッグ＆ドロップすると統合できます。</p>' if tab != "candidates" and tasks else "",
+        merge_hint='<p class="note">まとめたいタスクの行を、残したいタスクの行にドラッグ＆ドロップすると統合できます。</p>' if can_merge else "",
         drag_merge_script=_DRAG_MERGE_SCRIPT,
         sidebar=_research_sidebar(),
         counts=counts_html,
