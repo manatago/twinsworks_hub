@@ -24,6 +24,7 @@ ALL_SCOPES = (
     "documents:read",
     "documents:write",
     "ingestion:write",
+    "repositories:sync",
 )
 
 

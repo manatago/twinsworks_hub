@@ -19,7 +19,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 
 from . import auth, minutes_match, project_repositories, services
 
@@ -28,6 +28,7 @@ READ_SCOPES = ["tasks:read", "identities:read", "documents:read"]
 WRITE_SCOPES = READ_SCOPES + ["tasks:write"]
 
 router = APIRouter()
+router.include_router(project_repositories.router)
 
 STATUS_LABELS = {
     "open": "未着手",
@@ -121,67 +122,123 @@ def _project_select(current: str | None) -> str:
     current_label = html.escape(current or "未設定")
     clear = '<option value="@clear">未設定にする</option>' if current else ""
     return (
-        '<label>プロジェクト <select name="repository" data-repository>'
-        f'<option value="">{current_label}</option>{clear}</select>'
-        '<small role="status"></small></label>'
+        '<div data-repository-field><label>プロジェクト <select name="repository" data-repository>'
+        f'<option value="">{current_label}</option>{clear}</select></label> '
+        '<button type="button" data-repository-refresh>候補を更新</button> '
+        '<small data-withdrawn role="alert" hidden>選んだリポジトリは候補から外れました。選び直してください。</small> '
+        '<small role="status"></small></div>'
     )
 
 
-@router.get("/projects/repositories")
-def repository_options():
-    headers = {"Cache-Control": "no-store"}
-    try:
-        return JSONResponse(project_repositories.load_repositories(), headers=headers)
-    except project_repositories.RepositoryLookupError as exc:
-        return JSONResponse({"detail": str(exc)}, status_code=503, headers=headers)
-
-
 _REPOSITORY_SCRIPT = """<script>
-let pendingRepositories;
-function fetchRepositories() {
-  if (!pendingRepositories) {
-    pendingRepositories = fetch("/projects/repositories", {cache: "no-store"})
-      .then(response => {
-        if (!response.ok) throw new Error();
-        return response.json();
-      }).finally(() => { pendingRepositories = null; });
+(() => {
+  const endpoint = "/projects/repositories";
+  let loading = null, timer;
+  function fields() {
+    return [...document.querySelectorAll("[data-repository-field]")].filter(field =>
+      !field.closest("details:not([open])"));
   }
-  return pendingRepositories;
-}
-document.addEventListener("toggle", async event => {
-  const details = event.target;
-  if (!(details instanceof HTMLDetailsElement) || !details.open) return;
-  const select = details.querySelector("select[data-repository]");
-  if (!select || select.closest("details") !== details) return;
-  const message = select.nextElementSibling;
-  select.setAttribute("aria-busy", "true");
-  message.textContent = "共有リポジトリを取得中…";
-  try {
-    const names = await fetchRepositories();
+  function show(field, data) {
+    const select = field.querySelector("select");
     const previous = select.value;
     select.querySelectorAll("[data-choice]").forEach(option => option.remove());
-    for (const name of names) {
-      if (name === select.options[0].text) continue;
-      const option = new Option(name, name);
+    for (const repo of data.repositories) {
+      if (repo.name === select.options[0].text) continue;
+      const option = new Option(repo.name, repo.name);
       option.dataset.choice = "";
       select.add(option);
     }
     select.value = previous;
-    if (select.selectedIndex < 0) select.selectedIndex = 0;
-    message.textContent = select.value !== previous ? "選んだリポジトリは候補から外れました。"
-      : names.length ? "" : "共有リポジトリはありません。";
-  } catch {
-    select.querySelectorAll("[data-choice]").forEach(option => option.remove());
-    message.textContent = "共有リポジトリを取得できません。閉じて開くと再取得できます。";
-  } finally {
-    select.removeAttribute("aria-busy");
+    const warning = field.querySelector("[data-withdrawn]");
+    warning.hidden = select.selectedIndex >= 0;
+    if (!warning.hidden) {
+      const missing = new Option(previous + "（候補外）", previous, false, true);
+      missing.dataset.choice = "";
+      missing.dataset.missing = "";
+      select.add(missing);
+    }
+    select.setCustomValidity(warning.hidden ? "" : warning.textContent);
+    let message = "";
+    if (data.failed) message += "同期に失敗しました。PCで再試行します。";
+    else if (!data.synced_at) message += "初回同期待ち。";
+    if (data.requested > data.completed) {
+      message += data.online ? "更新中…" : "PCの接続待ち。";
+    } else if (!data.repositories.length) message += "共有リポジトリはありません。";
+    if (data.synced_at) message += "最終同期 " + new Date(data.synced_at).toLocaleString("ja-JP");
+    field.querySelector("[role=status]").textContent = message;
   }
-}, true);
+  async function update() {
+    clearTimeout(timer);
+    if (!fields().length) return;
+    try {
+      if (!loading) loading = fetch(endpoint + "/status", {cache:"no-store"}).then(r => {
+        if (!r.ok) throw new Error();
+        return r.json();
+      }).finally(() => {loading = null;});
+      const data = await loading;
+      fields().forEach(field => show(field, data));
+      if (data.requested > data.completed) schedule(2000);
+    } catch {
+      fields().forEach(f => {f.querySelector("[role=status]").textContent = "同期状態を取得できません。";});
+      schedule(5000);
+    }
+  }
+  function schedule(delay) {
+    clearTimeout(timer);
+    if (fields().length) timer = setTimeout(update, delay);
+  }
+  document.addEventListener("toggle", event => {
+    if (event.target instanceof HTMLDetailsElement && event.target.open &&
+        event.target.querySelector("[data-repository-field]")) update();
+  }, true);
+  document.addEventListener("change", event => {
+    const select = event.target;
+    if (!select.matches("[data-repository]")) return;
+    const missing = select.querySelector("[data-missing]");
+    if (missing && !missing.selected) {
+      missing.remove();
+      select.setCustomValidity("");
+      select.closest("[data-repository-field]").querySelector("[data-withdrawn]").hidden = true;
+    }
+  });
+  document.addEventListener("click", async event => {
+    const button = event.target.closest("[data-repository-refresh]");
+    if (!button) return;
+    button.disabled = true;
+    try {
+      const response = await fetch(endpoint + "/refresh", {
+        method:"POST", headers:{"X-Requested-With":"fetch"}
+      });
+      if (!response.ok) throw new Error();
+      // A status request started before the POST could return an older generation.
+      if (loading) await loading.catch(() => {});
+      await update();
+    } catch {
+      button.parentElement.querySelector("[role=status]").textContent = "更新を要求できません。もう一度お試しください。";
+    } finally {
+      button.disabled = false;
+    }
+  });
+})();
 </script>"""
 
 
-def _ops_html(task: dict, number: int, identities: list, all_tasks: list,
-              numbers: dict, tab: str) -> str:
+def _completion_form(task: dict, tab: str, *, modal: bool) -> str:
+    tab = "done" if tab == "done" else "active"
+    cancel = ('<button type="button" data-cancel-completion>キャンセル</button>' if modal else
+              f'<a href="/?tab={tab}">キャンセル</a>')
+    return (
+        f'<form class="edit" action="/tasks/{html.escape(task["id"])}/complete" method="post">'
+        f'<strong>{html.escape(task["title"])}</strong>'
+        f'<input type="hidden" name="tab" value="{tab}">'
+        f'<input type="hidden" name="revision" value="{html.escape(task["updated_at"])}">'
+        '<label>完了結果（任意）<textarea name="completion_result" rows="4" autofocus>\n'
+        f'{html.escape(task.get("completion_result") or "")}</textarea></label>'
+        f'<div><button type="submit">完了する</button> {cancel}</div></form>'
+    )
+
+
+def _ops_html(task: dict, identities: list, tab: str) -> str:
     """タスク詳細内の操作フォーム（状態変更・編集・統合）。"""
     tid = task["id"]
     status_opts = "".join(
@@ -203,24 +260,14 @@ def _ops_html(task: dict, number: int, identities: list, all_tasks: list,
         f"{PRIORITY_LABELS[p]}</option>"
         for p in PRIORITY_LABELS
     )
-    merge_targets = [
-        t for t in all_tasks
-        if t["id"] != tid and t["status"] not in ("archived", "excluded")
-    ]
     merge_html = ""
-    if merge_targets and task["status"] != "archived":
-        target_opts = "".join(
-            f'<option value="{html.escape(t["id"], quote=True)}">'
-            f'#{numbers[t["id"]]} {html.escape(t["title"])}</option>'
-            for t in merge_targets
-        )
+    if task["status"] != "archived":
         merge_html = (
-            '<details><summary>統合</summary>'
             f'<form class="op" data-merge method="post" action="/tasks/{tid}/merge">'
             f'<input type="hidden" name="tab" value="{tab}">'
-            f'<label>統合先 <select name="target_id">{target_opts}</select>'
-            "</label>"
-            '<button type="submit">統合する</button></form></details>'
+            '<input type="hidden" name="target_id">'
+            '<button type="button" data-merge-choose aria-haspopup="dialog" hidden>統合先を選ぶ</button>'
+            f'<noscript><a href="/tasks/{tid}/merge?tab={tab}">統合先を選ぶ</a></noscript></form>'
         )
     split_html = ""
     if task["status"] != "archived":
@@ -245,15 +292,20 @@ def _ops_html(task: dict, number: int, identities: list, all_tasks: list,
             f'{html.escape(task.get("completion_result") or "")}</textarea></label>'
             '<button type="submit">結果を保存</button></form>'
         )
+    revision_input = f'<input type="hidden" name="revision" value="{html.escape(task["updated_at"])}">'
     complete_html = ""
     if task["status"] in ACTIVE_STATUSES:
         complete_html = (
-            f'<form class="op" method="post" action="/tasks/{tid}/status">'
+            f'<form class="op" data-status-change method="post" action="/tasks/{tid}/status">{revision_input}'
             '<button name="status" value="done">完了にする</button></form>'
         )
+    dialog = ""
+    if task["status"] != "done":
+        dialog = ('<dialog class="completion" aria-label="タスクの完了">'
+                  + _completion_form(task, tab, modal=True) + '</dialog>')
     return (
-        f'<div class="ops">{complete_html}'
-        f'<form class="op" method="post" action="/tasks/{tid}/status">'
+        f'<div class="ops">{dialog}{complete_html}'
+        f'<form class="op" data-status-change method="post" action="/tasks/{tid}/status">{revision_input}'
         f'<input type="hidden" name="tab" value="{tab}">'
         f'<label>状態 <select name="status" onchange="this.form.requestSubmit()">{status_opts}</select></label>'
         '<noscript><button type="submit">変更</button></noscript></form>'
@@ -280,8 +332,7 @@ def _owner_label(name: str) -> str:
 
 
 def _task_html(task: dict, number: int, owners: dict, today,
-               identities: list, all_tasks: list, numbers: dict,
-               tab: str) -> str:
+               identities: list, tab: str) -> str:
     status = task["status"]
     badge = (
         f'<span class="badge st-{status}">'
@@ -307,7 +358,7 @@ def _task_html(task: dict, number: int, owners: dict, today,
         f"<span>プロジェクト：{project}</span>"
         f"<span>優先度：{priority}</span></div>"
         f"{desc_html}"
-        f"{_ops_html(task, number, identities, all_tasks, numbers, tab)}"
+        f"{_ops_html(task, identities, tab)}"
         "</div></details>"
     )
 
@@ -355,39 +406,76 @@ def _research_sidebar() -> str:
     )
 
 
+def _merge_picker(all_tasks, numbers):
+    targets = "".join(
+        f'<button type="button" data-merge-id="{html.escape(t["id"], quote=True)}">'
+        f'#{numbers[t["id"]]} {html.escape(t["title"])}</button>'
+        for t in all_tasks if t["status"] not in ("archived", "excluded")
+    )
+    return (
+        '<p class="note" id="merge-hint" hidden>まとめたいタスクの行を、残したいタスクの行にドラッグすると統合できます。</p>'
+        '<dialog id="merge-picker" aria-labelledby="merge-heading">'
+        '<h2 id="merge-heading">統合先を選ぶ</h2><p data-merge-from></p>'
+        '<form method="dialog"><button autofocus>キャンセル</button></form>'
+        f'<div class="merge-options">{targets}</div></dialog>'
+    )
+
+
 _DRAG_MERGE_SCRIPT = """<script>
 (() => {
-  let source = null;
+  const picker = document.getElementById("merge-picker");
+  if (!picker) return;
+  const targets = new Map(Array.from(picker.querySelectorAll("[data-merge-id]"),
+    button => [button.dataset.mergeId, button]));
+  let dragging = null;
+  let choosing = null;
+  let submitting = false;
+
+  function merge(source, id) {
+    const target = targets.get(id);
+    if (submitting || !source || !target || source.dataset.taskId === id) return;
+    if (!window.confirm(source.dataset.taskLabel + " を " + target.textContent + " に統合します。元のタスクをアーカイブしますか？")) return;
+    submitting = true;
+    if (picker.open) picker.close();
+    const form = source.querySelector("[data-merge]");
+    form.elements.target_id.value = id;
+    form.requestSubmit();
+  }
+  picker.addEventListener("click", event => {
+    const button = event.target.closest("[data-merge-id]");
+    if (button) merge(choosing, button.dataset.mergeId);
+  });
+  picker.addEventListener("close", () => { choosing = null; });
+  window.addEventListener("pageshow", () => { submitting = false; });
+
   for (const row of document.querySelectorAll("[data-task-id]")) {
-    const form = row.querySelector("form[data-merge]");
-    if (form) {
+    const id = row.dataset.taskId;
+    const choose = row.querySelector("[data-merge-choose]");
+    const onlySelf = targets.size === 1 && targets.has(id);
+    if (choose && targets.size && !onlySelf) {
+      choose.hidden = false;
+      choose.addEventListener("click", () => {
+        choosing = row;
+        for (const [targetId, button] of targets) button.hidden = targetId === id;
+        picker.querySelector("[data-merge-from]").textContent = "統合元：" + row.dataset.taskLabel;
+        picker.showModal();
+      });
+      document.getElementById("merge-hint").hidden = false;
       const summary = row.firstElementChild;
       summary.draggable = true;
       summary.addEventListener("dragstart", event => {
-        source = row;
+        dragging = row;
         event.dataTransfer.effectAllowed = "move";
-        event.dataTransfer.setData("application/x-twinsworks-task", row.dataset.taskId);
+        event.dataTransfer.setData("application/x-twinsworks-task", id);
       });
       summary.addEventListener("dragend", () => {
-        source = null;
+        dragging = null;
         document.querySelector(".merge-target")?.classList.remove("merge-target");
       });
-      form.addEventListener("submit", event => {
-        const target = form.elements.target_id.selectedOptions[0].textContent;
-        if (!window.confirm(row.dataset.taskLabel + " を " + target + " に統合します。元のタスクをアーカイブしますか？")) {
-          event.preventDefault();
-        }
-      });
     }
-
-    // メニューで選べる宛先だけにドロップできる。
-    function destination() {
-      if (!source || source === row) return null;
-      const select = source.querySelector("form[data-merge]").elements.target_id;
-      return select.querySelector('option[value="' + CSS.escape(row.dataset.taskId) + '"]') ? select : null;
-    }
+    if (!targets.has(id)) continue;
     row.addEventListener("dragover", event => {
-      if (!destination()) return;
+      if (!dragging || dragging === row || submitting) return;
       event.preventDefault();
       event.dataTransfer.dropEffect = "move";
       row.classList.add("merge-target");
@@ -397,14 +485,10 @@ _DRAG_MERGE_SCRIPT = """<script>
     });
     row.addEventListener("drop", event => {
       row.classList.remove("merge-target");
-      const select = destination();
-      if (!select) return;
+      if (!dragging || dragging === row) return;
       event.preventDefault();
-      source = null;
-      const previous = select.value;
-      select.value = row.dataset.taskId;
-      select.form.requestSubmit();
-      select.value = previous;
+      merge(dragging, id);
+      dragging = null;
     });
   }
 })();
@@ -455,11 +539,14 @@ _PAGE = """<!DOCTYPE html>
   .filters {{ display:flex; gap:8px; flex-wrap:wrap; align-items:center; }}
   .filters select {{ width:auto; }}
   .task {{ border-bottom:1px solid var(--line); }}
-  .task > summary {{ display:grid; grid-template-columns:16px minmax(0, 1fr) clamp(3.5rem, 16%, 8rem) 5.2rem; gap:.6rem; align-items:center; min-height:44px; padding:6px 4px; cursor:pointer; list-style:none; }}
+  .task > summary {{ display:grid; grid-template-columns:16px minmax(0, 1fr) 3.5rem 4.75rem; gap:.35rem; align-items:center; min-height:44px; padding:6px 4px; cursor:pointer; list-style:none; }}
   .task > summary::-webkit-details-marker {{ display:none; }}
   .task > summary::before {{ content:""; width:7px; height:7px; flex:none; border:solid currentColor;
     border-width:0 1.5px 1.5px 0; transform:rotate(-45deg); margin:0 4px; }}
   .task[open] > summary::before {{ transform:rotate(45deg); }}
+  #merge-picker {{ width:min(32rem, 90vw); max-height:80vh; border:1px solid var(--line); border-radius:12px; padding:18px; }}
+  .merge-options {{ display:grid; gap:4px; margin-top:12px; }}
+  .merge-options button {{ text-align:left; min-height:44px; overflow-wrap:anywhere; }}
   .task.merge-target {{ outline:2px solid var(--open); outline-offset:-2px; background:#eef2ff; }}
   .task > summary:hover {{ background:#f3f4f6; }}
   .task > summary:focus-visible {{ outline:2px solid var(--open); outline-offset:-2px; }}
@@ -482,6 +569,8 @@ _PAGE = """<!DOCTYPE html>
   .empty {{ color:var(--muted); font-size:13px; padding:12px 0; }}
   .ops {{ margin-top:10px; border-top:1px dashed var(--line); padding-top:10px;
     display:flex; flex-direction:column; gap:8px; }}
+  dialog.completion {{ width:min(28rem, 90vw); border:1px solid var(--line); border-radius:10px; padding:18px; }}
+  dialog.completion::backdrop {{ background:rgb(0 0 0 / 35%); }}
   .ops .op {{ display:flex; gap:8px; align-items:center; flex-wrap:wrap; font-size:13px; }}
   .ops label {{ display:flex; gap:6px; align-items:center; }}
   .ops select, .ops input[type="text"], .ops input[type="date"] {{ padding:6px 8px;
@@ -522,6 +611,7 @@ _PAGE = """<!DOCTYPE html>
       </select>
       <button class="btn-primary" type="submit" style="padding:7px 14px;font-size:13px;">絞り込む</button>
     </form>
+    {merge_picker}
     <div style="margin-top:14px;">{tasks_html}</div>
   </section>
   <p class="note">未完了タブの並び順：期限切れ → 48時間以内に期限 → 進行中 → その他（期限順）。完了タブは完了した順（新しい順）です。台帳番号は登録順で固定され、タブや絞り込みでは変わりません。</p>
@@ -530,6 +620,21 @@ _PAGE = """<!DOCTYPE html>
 </div>
 {repository_script}
 {drag_merge_script}
+<script>
+document.addEventListener("submit", event => {{
+  const form = event.target;
+  if (!form.matches("form[data-status-change]") || form.elements.status.value !== "done") return;
+  const dialog = form.parentElement.querySelector("dialog.completion");
+  if (!dialog) return;
+  event.preventDefault();
+  form.reset();
+  dialog.querySelector("form").reset();
+  dialog.showModal();
+}});
+document.addEventListener("click", event => {{
+  if (event.target.closest("[data-cancel-completion]")) event.target.closest("dialog").close();
+}});
+</script>
 </body>
 </html>"""
 
@@ -616,11 +721,11 @@ def dashboard(tab: str | None = None, status: str | None = None,
     else:
         tasks.sort(key=_sort_key_done)
 
-    if tasks:
+    if tasks and tab != "candidates":
         tasks_html = "\n".join(
             _task_html(
                 t, numbers[t["id"]], owners, today,
-                identities, all_tasks, numbers, tab,
+                identities, tab,
             )
             for t in tasks
         )
@@ -656,6 +761,7 @@ def dashboard(tab: str | None = None, status: str | None = None,
         ) or '<p class="empty">条件に合う候補がありません。</p>'
 
     return _PAGE.format(
+        merge_picker=_merge_picker(all_tasks, numbers) if tab != "candidates" and tasks else "",
         drag_merge_script=_DRAG_MERGE_SCRIPT,
         sidebar=_research_sidebar(),
         counts=counts_html,
@@ -796,8 +902,18 @@ def _error(message: str, status_code: int = 400) -> HTMLResponse:
 
 @router.post("/tasks/{task_id}/status")
 def task_status(task_id: str, status: str = Form(...),
-                tab: str = Form("active")):
+                tab: str = Form("active"), revision: str = Form("")):
     try:
+        if status == "done":
+            # 確認画面にも一覧を開いた時点の版を引き継ぐ。
+            with _readonly():
+                task = services.tasks_get(task_id)
+            if revision != task["updated_at"] or task["status"] == "done":
+                return _error("タスクが更新されています。一覧を開き直して状態を確認してください。", 409)
+            return HTMLResponse('<!doctype html><html lang="ja"><meta charset="utf-8">'
+                                '<meta name="viewport" content="width=device-width, initial-scale=1">'
+                                '<title>タスクの完了</title><body>'
+                                + _completion_form(task, tab, modal=False) + '</body></html>')
         with _writeable():
             services.tasks_update_status(task_id, status)
     except ValueError as e:
@@ -820,9 +936,21 @@ def task_edit(task_id: str, title: str = Form(...),
                 task_id, title=title, description=description,
                 owner_identity_id=owner_identity_id, due_at=due,
                 project=project_repositories.project_change(repository), priority=priority,
+                validate_repository=True,
             )
     except ValueError as e:
         return _error(str(e))
+    return _back(tab)
+
+
+@router.post("/tasks/{task_id}/complete")
+def task_complete(task_id: str, revision: datetime = Form(...),
+                  completion_result: str = Form(""), tab: str = Form("active")):
+    try:
+        with _writeable():
+            services.tasks_complete(task_id, revision, completion_result)
+    except services.TaskRevisionConflict as e:
+        return _error(str(e), status_code=409)
     return _back(tab)
 
 
@@ -837,6 +965,45 @@ def task_result(task_id: str, revision: datetime = Form(...),
     except ValueError as e:
         return _error(str(e))
     return _back(tab)
+
+
+@router.get("/tasks/{task_id}/merge", response_class=HTMLResponse)
+def merge_preview(task_id: str, target_id: str | None = None, tab: str = "active"):
+    """スクリプト無効時も、同じ統合処理へ進む前に宛先と方向を確認する。"""
+    tab = "done" if tab == "done" else "active"
+    with _readonly():
+        tasks = minutes_match.dashboard_tasks()
+    labels = {t["id"]: f'#{number} {html.escape(t["title"])}'
+              for number, t in enumerate(tasks, start=1)}
+    source = next((t for t in tasks if t["id"] == task_id), None)
+    if not source or source["status"] == "archived":
+        return _error("このタスクからは統合できません。")
+    targets = {t["id"]: labels[t["id"]] for t in tasks
+               if t["id"] != task_id and t["status"] not in ("archived", "excluded")}
+    if target_id is None:
+        title = "統合先を選ぶ"
+        links = "".join(
+            f'<li><a href="?tab={tab}&amp;target_id={html.escape(tid)}">{label}</a></li>'
+            for tid, label in targets.items()
+        )
+        actions = f"<ul>{links}</ul>" if links else "<p>統合できる宛先がありません。</p>"
+    elif target_id in targets:
+        title = "統合の確認"
+        actions = (
+            f'<p>統合先：{targets[target_id]}</p><p>元のタスクはアーカイブされます。</p>'
+            f'<form method="post" action="/tasks/{html.escape(task_id)}/merge">'
+            f'<input type="hidden" name="target_id" value="{html.escape(target_id)}">'
+            f'<input type="hidden" name="tab" value="{tab}">'
+            '<button type="submit">統合する</button></form>'
+        )
+    else:
+        return _error("このタスクを統合先に選択できません。")
+    return (
+        '<!doctype html><html lang="ja"><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        f'<title>{title}</title><main><h1>{title}</h1><p>統合元：{labels[task_id]}</p>{actions}'
+        f'<a href="/?tab={tab}">キャンセル</a></main></html>'
+    )
 
 
 @router.post("/tasks/{task_id}/merge")
@@ -920,7 +1087,7 @@ def candidate_action(candidate_id: str, revision: int = Form(...), action: str =
         with _writeable():
             services.candidates_decide(candidate_id, revision, action, title, description, owner or None,
                                        project_repositories.project_change(repository), f"{due}T00:00:00+09:00" if due else None,
-                                       None if target_id == "new" else target_id)
+                                       None if target_id == "new" else target_id, validate_repository=True)
     except ValueError as exc:
         return _error(str(exc))
     suffix = "&status=" + filter_state if filter_state in CANDIDATE_STATES else ""

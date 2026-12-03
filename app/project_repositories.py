@@ -1,59 +1,37 @@
-"""共有タスクで選べる GitHub リポジトリ。認証と所属判定はサーバー側で行う。"""
+"""VPS に保存した共有リポジトリの候補と PC からの更新受付。"""
 import os
-from concurrent.futures import ThreadPoolExecutor
 
-import httpx
+import psycopg
+from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi.responses import JSONResponse
+from psycopg.types.json import Jsonb
+from pydantic import BaseModel, Field, model_validator
 
+from . import auth, db
 
-class RepositoryLookupError(ValueError):
-    """GitHub から共有候補を取得できなかった。"""
-
-
-def shared_repositories(client: httpx.Client, selected: str | None = None) -> list[str]:
-    try:
-        user = client.get("/user").raise_for_status().json()
-        if user["login"].casefold() != "masahikoshinya":
-            raise RepositoryLookupError("GitHub の認証アカウントを確認してください。")
-
-        def shared(repo):
-            name = repo["full_name"]
-            if repo["owner"]["login"].casefold() == "manatago":
-                return name
-            response = client.get(f"/repos/{name}/collaborators/manatago")
-            if response.status_code == 404:
-                return None
-            response.raise_for_status()
-            if response.status_code != 204:
-                raise RepositoryLookupError("GitHub の共同作業者情報を確認できません。")
-            return name
-
-        names = set()
-        page = 1
-        while True:
-            repos = client.get("/user/repos", params={
-                "affiliation": "owner,collaborator,organization_member", "visibility": "all",
-                "sort": "full_name", "direction": "asc", "page": page, "per_page": 100,
-            }).raise_for_status().json()
-            matches = [r for r in repos if selected is None or r["full_name"] == selected]
-            with ThreadPoolExecutor(max_workers=4) as pool:
-                names.update(name for name in pool.map(shared, matches) if name)
-            if len(repos) < 100 or (selected is not None and matches):
-                return sorted(names, key=str.casefold)
-            page += 1
-    except RepositoryLookupError:
-        raise
-    except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
-        raise RepositoryLookupError("GitHub の共有リポジトリを取得できません。") from exc
+router = APIRouter(prefix="/projects/repositories")
+NO_CACHE = {"Cache-Control": "no-store"}
 
 
-def load_repositories(selected: str | None = None) -> list[str]:
-    token = os.environ.get("PROJECT_GITHUB_TOKEN")
-    if not token:
-        raise RepositoryLookupError("共有リポジトリ用の GitHub 認証を設定してください。")
-    with httpx.Client(base_url="https://api.github.com", headers={
-        "Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
-    }, timeout=10) as client:
-        return shared_repositories(client, selected)
+def snapshot():
+    with db.connect() as conn:
+        row = conn.execute("""
+            SELECT repositories, requested, claimed, completed, synced_at, failed,
+                   coalesce(last_seen > now() - interval '90 seconds', false) AS online
+            FROM project_repository_sync WHERE singleton
+        """).fetchone()
+    return db.to_jsonable(row)
+
+
+def load_repositories():
+    with db.connect() as conn:
+        rows = conn.execute("""
+            SELECT r->>'name' AS name FROM project_repository_sync,
+                   jsonb_array_elements(repositories) AS r
+             WHERE singleton
+             ORDER BY lower(r->>'name')
+        """).fetchall()
+    return [r["name"] for r in rows]
 
 
 def project_change(value: str) -> str | None:
@@ -61,6 +39,102 @@ def project_change(value: str) -> str | None:
         return None
     if value == "@clear":
         return ""
-    if value not in load_repositories(value):
-        raise ValueError("選んだリポジトリは共有候補にありません。一覧を開き直してください。")
     return value
+
+
+@router.get("")
+def repository_options():
+    return JSONResponse(load_repositories(), headers=NO_CACHE)
+
+
+@router.get("/status")
+def repository_status():
+    return JSONResponse(snapshot(), headers=NO_CACHE)
+
+
+@router.post("/refresh")
+def refresh(x_requested_with: str = Header("")):
+    if x_requested_with != "fetch":
+        raise HTTPException(403, "ダッシュボードから更新を要求してください。")
+    with db.connect() as conn:
+        row = conn.execute("""
+            UPDATE project_repository_sync SET requested = greatest(requested, claimed + 1)
+             WHERE singleton RETURNING requested
+        """).fetchone()
+        conn.execute("NOTIFY project_repository_refresh")
+    return row
+
+
+def require_sync_key(authorization: str | None = Header(None)):
+    agent = auth.authenticate(authorization)
+    if agent is None:
+        raise HTTPException(401, "基盤の認証が必要です。")
+    if "repositories:sync" not in agent["scopes"]:
+        raise HTTPException(403, "repositories:sync 権限が必要です。")
+
+
+@router.post("/sync/wait", dependencies=[Depends(require_sync_key)])
+async def wait_for_work(force: bool = False):
+    # Register before reading the durable cursor so a racing refresh cannot be missed.
+    async with await psycopg.AsyncConnection.connect(os.environ["DATABASE_URL"], autocommit=True) as conn:
+        await conn.execute("LISTEN project_repository_refresh")
+        await conn.execute("""
+            UPDATE project_repository_sync SET last_seen = now(),
+                   requested = greatest(requested, completed + %s)
+             WHERE singleton
+        """, (int(force),))
+        claim = """
+            UPDATE project_repository_sync SET claimed = requested, last_seen = now(), failed = false
+             WHERE singleton AND requested > completed RETURNING claimed
+        """
+        row = await (await conn.execute(claim)).fetchone()
+        if not row:
+            async for _ in conn.notifies(timeout=30, stop_after=1):
+                break
+            row = await (await conn.execute(claim)).fetchone()
+    return {"generation": row[0] if row else None}
+
+
+@router.post("/sync/heartbeat", dependencies=[Depends(require_sync_key)])
+def heartbeat(generation: int):
+    with db.connect() as conn:
+        conn.execute("""
+            UPDATE project_repository_sync SET last_seen = now()
+             WHERE singleton AND claimed = %s AND completed < claimed
+        """, (generation,))
+    return {"ok": True}
+
+
+class Repository(BaseModel):
+    id: int = Field(gt=0, strict=True)
+    name: str = Field(max_length=180, pattern=r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+
+
+class SyncResult(BaseModel):
+    generation: int = Field(gt=0)
+    # A null payload is a failed lookup. An empty list is a successful empty snapshot.
+    repositories: list[Repository] | None
+
+    @model_validator(mode="after")
+    def unique_repositories(self):
+        rows = self.repositories or []
+        if len({r.id for r in rows}) != len(rows) or len({r.name.lower() for r in rows}) != len(rows):
+            raise ValueError("リポジトリが重複しています。")
+        return self
+
+
+@router.post("/sync/result", dependencies=[Depends(require_sync_key)])
+def receive_result(result: SyncResult):
+    with db.connect() as conn:
+        condition = " WHERE singleton AND claimed = %s AND completed < %s"
+        generation = result.generation
+        if result.repositories is None:
+            updated = conn.execute("UPDATE project_repository_sync SET failed = true, last_seen = now()"
+                                   + condition, (generation, generation))
+        else:
+            rows = [r.model_dump() for r in result.repositories]
+            updated = conn.execute("""
+                UPDATE project_repository_sync SET repositories = %s, completed = claimed,
+                       synced_at = now(), last_seen = now(), failed = false
+            """ + condition, (Jsonb(rows), generation, generation))
+    return {"applied": updated.rowcount == 1}

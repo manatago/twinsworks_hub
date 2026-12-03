@@ -190,8 +190,23 @@ c_now = tool("tasks.get", {"task_id": c["id"]})
 check("dashboard merge applied", c_now.get("status") == "archived",
       str(c_now.get("status")))
 
+st = dash_post_status(f"/tasks/{c['id']}/status", {"status": "done", "revision": c["updated_at"]})
+check("stale completion after merge rejected before confirmation", st == 409)
+check("merged task remains archived", tool("tasks.get", {"task_id": c["id"]})["status"] == "archived")
+
+# 状態と結果を1回の確定で保存し、古い画面からの二重完了を拒否する。
+before_complete = tool("tasks.get", {"task_id": a["id"]})
+complete_path = f"/tasks/{a['id']}/complete"
+confirm = {"revision": before_complete["updated_at"], "completion_result": "報告済み\n二行目"}
+check("complete with result", dash_post_status(complete_path, confirm) == 303)
+completed = tool("tasks.get", {"task_id": a["id"]})
+check("atomic completion fields", completed.get("status") == "done" and completed.get("completed_at")
+      and completed.get("completion_result") == confirm["completion_result"])
+check("duplicate completion rejected", dash_post_status(complete_path, {**confirm, "completion_result": ""}) == 409)
+check("duplicate preserves result", tool("tasks.get", {"task_id": a["id"]})["completion_result"]
+      == confirm["completion_result"])
+
 # 同じ完了タスクを開いた二人のうち後から保存した古いフォームは競合になる。
-completed = tool("tasks.update_status", {"task_id": a["id"], "status": "done"})
 result_form = {"revision": completed["updated_at"], "tab": "done"}
 result_path = f"/tasks/{a['id']}/result"
 first = dash_post_status(result_path, {**result_form, "completion_result": "先に保存"})

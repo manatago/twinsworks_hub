@@ -11,9 +11,41 @@
 
 ### 編集画面のプロジェクト
 
-タスクの「編集」または議事録のタスク候補を開くと、GitHub から取得した共有リポジトリを選べます。現在の設定値は選び直すまで保持されます。過去の案件名での絞り込みも引き続き利用できます。
+タスクの「編集」と議事録候補のプロジェクト欄は、VPSに最後に同期した共有リポジトリの一覧を使います。新しい共有リポジトリは「候補を更新」で同期できます。編集内容は開いたまま保持し、PCの接続待ちや最終同期日時を表示します。登録済み案件を変更するには、候補を選んで保存してください。
 
-VPS の Compose 用 `.env` の `PROJECT_GITHUB_TOKEN` に、MasahikoShinya の名前で GitHub に認証できるトークンを設定してください。初回の導入では[本番の更新手順](deploy.md)に従い、アプリのビルドと DB マイグレーションを実行します。導入後にトークンだけを変更した場合は `docker compose up -d app` で再作成します。トークンは共有対象の非公開リポジトリを列挙でき、共同作業者を照会できるものを使います。`GET /user/repos` に含まれ、manatago が所有するか `GET /repos/{owner}/{repo}/collaborators/manatago` が 204 を返すものが選択対象です。取得に失敗すると編集欄に表示され、他の項目は引き続き保存できます。
+#### VPSでの準備
+
+[本番の更新手順](deploy.md)で `0009_repository_sync.sql` を適用し、appを更新します。VPS用のGitHubトークンは不要です。以前この用途で発行したトークンがあれば、用途を確認して外してください。
+
+PCからの書き込みには基盤APIキーの `repositories:sync` スコープを使用します。議事録PC用キーを再利用する場合は、以下のSQLで対象の有効なキーのIDを確認し、その1件に権限を追加します。SQLは基盤DBで実行します。
+
+```sql
+SELECT id, name, scopes FROM agent_api_keys WHERE NOT revoked;
+UPDATE agent_api_keys SET scopes = array_append(scopes, 'repositories:sync')
+ WHERE id = '<議事録PC用キーのUUID>' AND NOT revoked
+   AND NOT ('repositories:sync' = ANY(scopes));
+```
+
+#### このPCでの常駐設定
+
+このPCのLinuxユーザーで `gh api user --jq .login` が `MasahikoShinya` となること、`/usr/bin/python3 -c 'import httpx'` が成功することを確認します。Ubuntuでhttpxがなければ `sudo apt install python3-httpx` で導入できます。リポジトリのルートで次を実行します。
+
+```bash
+install -Dm755 scripts/sync_project_repositories.py ~/.local/lib/twinsworks-hub/sync_project_repositories.py
+install -Dm644 deploy/systemd/twinsworks-repository-sync.service ~/.config/systemd/user/twinsworks-repository-sync.service
+systemctl --user daemon-reload
+systemctl --user enable --now twinsworks-repository-sync.service
+systemctl --user restart twinsworks-repository-sync.service
+journalctl --user -u twinsworks-repository-sync.service -n 20
+```
+
+ユニットは `~/.config/twinsworks-minutes/mcp.key` を読み、テールネットのVPSへHTTPSで接続します。キーの保存先が異なる場合は `systemctl --user edit twinsworks-repository-sync.service` の `[Service]` に `Environment=MINUTES_MCP_KEY_FILE=/絶対パス` を指定して再起動します。ユーザーのログイン前から実行するLinux環境では `loginctl enable-linger "$USER"` を有効にします。WSL上ではディストリビューションとsystemdが稼働している必要があります。
+
+PCは起動時と1時間ごとに一覧を取得します。その間も基盤の更新要求を30秒単位で待ち受けます。ボタンが押されるとDBの通知で接続が応答し、要求の世代を取得します。同期失敗時は前回の一覧を保持し、再接続時に保留分を処理します。401はキーの失効、403はスコープ、GitHub側の失敗はこのユーザーのgh認証・所属権限・API制限を確認してください。導入後は本番で「候補を更新」を押し、同期時刻と両オーナーの候補を確認します。
+
+### タスクの統合
+
+まとめたいタスクの行を、残したいタスクの行にドラッグします。両方の件名を確認して確定すると、説明と関連文書が統合先にまとまり、元の行はアーカイブされます。キーボードやタッチ操作では、元の行を開き「統合先を選ぶ」で宛先行を選びます。この一覧には、別タブや現在の絞り込みの外にある統合可能なタスクも表示します。
 
 ### 行のドラッグ統合をローカルで検証する
 
