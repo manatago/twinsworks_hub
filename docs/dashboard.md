@@ -14,3 +14,15 @@
 タスクの「編集」または議事録のタスク候補を開くと、GitHub から取得した共有リポジトリを選べます。現在の設定値は選び直すまで保持されます。過去の案件名での絞り込みも引き続き利用できます。
 
 VPS の Compose 用 `.env` の `PROJECT_GITHUB_TOKEN` に、MasahikoShinya の名前で GitHub に認証できるトークンを設定してください。初回の導入では[本番の更新手順](deploy.md)に従い、アプリのビルドと DB マイグレーションを実行します。導入後にトークンだけを変更した場合は `docker compose up -d app` で再作成します。トークンは共有対象の非公開リポジトリを列挙でき、共同作業者を照会できるものを使います。`GET /user/repos` に含まれ、manatago が所有するか `GET /repos/{owner}/{repo}/collaborators/manatago` が 204 を返すものが選択対象です。取得に失敗すると編集欄に表示され、他の項目は引き続き保存できます。
+
+### 行のドラッグ統合をローカルで検証する
+
+リポジトリのルートで以下を実行します。Linux で Chromium の共有ライブラリも必要な場合は、ブラウザーの導入コマンドを `python -m playwright install --with-deps chromium` に置き換えてください。
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt playwright
+python -m playwright install chromium
+python -m scripts.test_row_drag_merge
+```
