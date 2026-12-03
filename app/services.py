@@ -327,6 +327,22 @@ def tasks_merge(source_task_id: str, target_task_id: str) -> dict:
     return {"target": target, "source": db.to_jsonable(merged_source)}
 
 
+def tasks_complete(task_id: str, revision: datetime, result: str) -> dict:
+    """表示時の版が一致するタスクの完了日時と結果を一括保存する。"""
+    auth.require_scope("tasks:write")
+    with db.connect() as conn:
+        task = _row(
+            conn, "UPDATE tasks SET status = 'done', completed_at = now(),"
+                  " completion_result = %s, updated_at = now()"
+                  " WHERE id = %s AND updated_at = %s AND status <> 'done'"
+                  f" RETURNING {_TASK_COLUMNS}",
+            (result or None, task_id, revision),
+        )
+        if task is None:
+            raise TaskRevisionConflict("タスクが更新されています。一覧を開き直して内容を確認してください。")
+    return db.to_jsonable(task)
+
+
 def tasks_update_status(task_id: str, status: str) -> dict:
     auth.require_scope("tasks:write")
     if status not in TASK_STATUSES:

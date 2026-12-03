@@ -180,6 +180,21 @@ document.addEventListener("toggle", async event => {
 </script>"""
 
 
+def _completion_form(task: dict, tab: str, *, modal: bool) -> str:
+    tab = "done" if tab == "done" else "active"
+    cancel = ('<button type="button" data-cancel-completion>キャンセル</button>' if modal else
+              f'<a href="/?tab={tab}">キャンセル</a>')
+    return (
+        f'<form class="edit" action="/tasks/{html.escape(task["id"])}/complete" method="post">'
+        f'<strong>{html.escape(task["title"])}</strong>'
+        f'<input type="hidden" name="tab" value="{tab}">'
+        f'<input type="hidden" name="revision" value="{html.escape(task["updated_at"])}">'
+        '<label>完了結果（任意）<textarea name="completion_result" rows="4" autofocus>\n'
+        f'{html.escape(task.get("completion_result") or "")}</textarea></label>'
+        f'<div><button type="submit">完了する</button> {cancel}</div></form>'
+    )
+
+
 def _ops_html(task: dict, number: int, identities: list, all_tasks: list,
               numbers: dict, tab: str) -> str:
     """タスク詳細内の操作フォーム（状態変更・編集・統合）。"""
@@ -248,12 +263,16 @@ def _ops_html(task: dict, number: int, identities: list, all_tasks: list,
     complete_html = ""
     if task["status"] in ACTIVE_STATUSES:
         complete_html = (
-            f'<form class="op" method="post" action="/tasks/{tid}/status">'
+            f'<form class="op" data-status-change method="post" action="/tasks/{tid}/status">'
             '<button name="status" value="done">完了にする</button></form>'
         )
+    dialog = ""
+    if task["status"] != "done":
+        dialog = ('<dialog class="completion" aria-label="タスクの完了">'
+                  + _completion_form(task, tab, modal=True) + '</dialog>')
     return (
-        f'<div class="ops">{complete_html}'
-        f'<form class="op" method="post" action="/tasks/{tid}/status">'
+        f'<div class="ops">{dialog}{complete_html}'
+        f'<form class="op" data-status-change method="post" action="/tasks/{tid}/status">'
         f'<input type="hidden" name="tab" value="{tab}">'
         f'<label>状態 <select name="status" onchange="this.form.requestSubmit()">{status_opts}</select></label>'
         '<noscript><button type="submit">変更</button></noscript></form>'
@@ -482,6 +501,8 @@ _PAGE = """<!DOCTYPE html>
   .empty {{ color:var(--muted); font-size:13px; padding:12px 0; }}
   .ops {{ margin-top:10px; border-top:1px dashed var(--line); padding-top:10px;
     display:flex; flex-direction:column; gap:8px; }}
+  dialog.completion {{ width:min(28rem, 90vw); border:1px solid var(--line); border-radius:10px; padding:18px; }}
+  dialog.completion::backdrop {{ background:rgb(0 0 0 / 35%); }}
   .ops .op {{ display:flex; gap:8px; align-items:center; flex-wrap:wrap; font-size:13px; }}
   .ops label {{ display:flex; gap:6px; align-items:center; }}
   .ops select, .ops input[type="text"], .ops input[type="date"] {{ padding:6px 8px;
@@ -530,6 +551,21 @@ _PAGE = """<!DOCTYPE html>
 </div>
 {repository_script}
 {drag_merge_script}
+<script>
+document.addEventListener("submit", event => {{
+  const form = event.target;
+  if (!form.matches("form[data-status-change]") || form.elements.status.value !== "done") return;
+  const dialog = form.parentElement.querySelector("dialog.completion");
+  if (!dialog) return;
+  event.preventDefault();
+  form.reset();
+  dialog.querySelector("form").reset();
+  dialog.showModal();
+}});
+document.addEventListener("click", event => {{
+  if (event.target.closest("[data-cancel-completion]")) event.target.closest("dialog").close();
+}});
+</script>
 </body>
 </html>"""
 
@@ -616,7 +652,7 @@ def dashboard(tab: str | None = None, status: str | None = None,
     else:
         tasks.sort(key=_sort_key_done)
 
-    if tasks:
+    if tasks and tab != "candidates":
         tasks_html = "\n".join(
             _task_html(
                 t, numbers[t["id"]], owners, today,
@@ -798,6 +834,14 @@ def _error(message: str, status_code: int = 400) -> HTMLResponse:
 def task_status(task_id: str, status: str = Form(...),
                 tab: str = Form("active")):
     try:
+        if status == "done":
+            # スクリプト無効時と、更新前から開いていた画面も同じ確認を経る。
+            with _readonly():
+                task = services.tasks_get(task_id)
+            return HTMLResponse('<!doctype html><html lang="ja"><meta charset="utf-8">'
+                                '<meta name="viewport" content="width=device-width, initial-scale=1">'
+                                '<title>タスクの完了</title><body>'
+                                + _completion_form(task, tab, modal=False) + '</body></html>')
         with _writeable():
             services.tasks_update_status(task_id, status)
     except ValueError as e:
@@ -823,6 +867,17 @@ def task_edit(task_id: str, title: str = Form(...),
             )
     except ValueError as e:
         return _error(str(e))
+    return _back(tab)
+
+
+@router.post("/tasks/{task_id}/complete")
+def task_complete(task_id: str, revision: datetime = Form(...),
+                  completion_result: str = Form(""), tab: str = Form("active")):
+    try:
+        with _writeable():
+            services.tasks_complete(task_id, revision, completion_result)
+    except services.TaskRevisionConflict as e:
+        return _error(str(e), status_code=409)
     return _back(tab)
 
 
