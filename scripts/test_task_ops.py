@@ -173,13 +173,13 @@ check("dashboard status applied", a_now.get("status") == "in_progress",
 st = dash_post_status(f"/tasks/{a['id']}/edit",
                       {"title": "テストA改2", "description": "画面から編集",
                        "owner_identity_id": "", "due_at": "",
-                       "project": "テスト2", "priority": "low",
+                       "repository": "", "priority": "low",
                        "tab": "active"})
 check("dashboard edit POST 303", st == 303, str(st))
 a_now = tool("tasks.get", {"task_id": a["id"]})
 check("dashboard edit applied",
       a_now.get("title") == "テストA改2"
-      and a_now.get("project") == "テスト2"
+      and a_now.get("project") == "テスト"
       and a_now.get("priority") == "low", str(a_now))
 c = tool("tasks.create", {"title": "テストC（画面統合元）",
                           "project": "テスト2"})

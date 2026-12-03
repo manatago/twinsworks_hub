@@ -17,7 +17,7 @@ TASK_PRIORITIES = ("low", "normal", "high")
 
 _TASK_COLUMNS = (
     "id, title, description, status, owner_identity_id, due_at, source,"
-    " project, priority, promoted_from, promoted_at, completed_at,"
+    " project, priority, promoted_from, promoted_at, completed_at, completion_result,"
     " created_at, updated_at"
 )
 _DOCUMENT_COLUMNS = (
@@ -162,7 +162,8 @@ def tasks_update(task_id: str, title: str | None = None,
                  owner_identity_id: str | None = None,
                  due_at: str | None = None,
                  project: str | None = None,
-                 priority: str | None = None) -> dict:
+                 priority: str | None = None,
+                 completion_result: str | None = None) -> dict:
     """タスクの項目を部分的に修正する。
 
     None の項目は変更しない。due_at / owner_identity_id / project は
@@ -192,6 +193,9 @@ def tasks_update(task_id: str, title: str | None = None,
     if priority is not None:
         sets.append("priority = %s")
         params.append(priority)
+    if completion_result is not None:
+        sets.append("completion_result = %s")
+        params.append(completion_result or None)
     if not sets:
         raise ValueError("nothing to update")
     sets.append("updated_at = now()")
@@ -607,6 +611,8 @@ def candidates_decide(candidate_id, revision, action, title, description, owner,
         row = _row(conn, "SELECT * FROM task_candidates WHERE id=%s FOR UPDATE", (candidate_id,))
         if not row or row["revision"] != revision or row["state"] == "confirmed":
             raise ValueError("他の操作で更新されています。一覧を開き直してください。")
+        if project is None:
+            project = row["project"]
         state = row["state"] if action == "save" else action
         task_id = None
         if state == "confirmed":

@@ -8,3 +8,9 @@
 - 見た目は試作モック（docs/shared-tasks.html）のデザインに合わせる（ダークヘッダー、件数カード、状態の色分けバッジ、台帳番号チップ、期限の相対表記）。モックの localStorage の仕組みは持ち込まない（操作はすべてサービス層経由で DB に反映される）。台帳番号は登録順（created_at 順）で固定し、絞り込みでは変わらない。
 - 朝の速報ページ（2026-11-25 追加）：サイドバーの「朝の速報」から `/digest` で、基盤 DB に保存された速報（documents、source = "morning_digest"）を日付チップで切り替えて読める。既定は最新の日付。本文はプレーンテキストとして表示し、URL はリンク化する。
 - 左サイドバー（2026-11-11 追加）：共有タスクへの導線と、Research サマリーへのリンクを置く。サマリーは xvps 上の clone（`~/research/<repo>`、manatago の GitHub 認証で毎時 Pull）をアプリへ読み取り専用マウントし、`/research/<repo>/` で配信フォルダだけを静的配信する（対象は ResearchJanken の Ci-en ウォッチと DLsite 販売サマリー、ResearchLiveChat）。サイドバーの「最終更新」は Pull スクリプトが書く `pull_status.json` の HEAD 日時を表示する。clone が無い環境では配信マウント自体を行わない。サマリーの HTML は生成物なので変更せず、サイドバーからの導線はコンソール側のラッパーページ（`/research/view/<repo>/<file>`、サイドバー＋iframe）で受ける。静的 URL に直接アクセスした場合は、配信時にだけ `<body>` 直後へ「← twins works コンソール」の戻るバーを差し込む（app/main.py の ResearchNavMiddleware。iframe 内表示は embed=1 でバーを付けない）。DLsite 販売サマリーには同ミドルウェアで操作性拡張も注入する（線にホバーで商品名のツールチップ、線をクリックで同じ data-series の凡例へスクロールして強調）。
+
+### 編集画面のプロジェクト
+
+タスクの「編集」または議事録のタスク候補を開くと、GitHub から取得した共有リポジトリを選べます。現在の設定値は選び直すまで保持されます。過去の案件名での絞り込みも引き続き利用できます。
+
+VPS の Compose 用 `.env` の `PROJECT_GITHUB_TOKEN` に、MasahikoShinya の名前で GitHub に認証できるトークンを設定してください。初回の導入では[本番の更新手順](deploy.md)に従い、アプリのビルドと DB マイグレーションを実行します。導入後にトークンだけを変更した場合は `docker compose up -d app` で再作成します。トークンは共有対象の非公開リポジトリを列挙でき、共同作業者を照会できるものを使います。`GET /user/repos` に含まれ、manatago が所有するか `GET /repos/{owner}/{repo}/collaborators/manatago` が 204 を返すものが選択対象です。取得に失敗すると編集欄に表示され、他の項目は引き続き保存できます。

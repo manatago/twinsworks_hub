@@ -12,7 +12,7 @@
 | tasks.get | 1件＋紐付く documents | tasks:read |
 | tasks.create | 共有タスク作成（project を指定） | tasks:write |
 | tasks.update_status | open / in_progress / done / archived / excluded の遷移 | tasks:write |
-| tasks.update | タイトル・説明・担当・期限・プロジェクト・優先度の修正（渡した項目だけ変更。due_at / owner / project は空文字列で未設定に戻す） | tasks:write |
+| tasks.update | タイトル・説明・担当・期限・プロジェクト・優先度・完了結果（completion_result）の修正（渡した項目だけ変更。due_at / owner / project / completion_result は空文字列で未設定に戻す） | tasks:write |
 | tasks.merge | source を target へ統合（説明は「統合された内訳」として target に残り、documents は付け替え、source は archived になる。done にはしない） | tasks:write |
 | tasks.promote | 個人側の参照を受け取り、共有側に正本を作る（個人側にリンクだけ残す処理は呼び出し側で行う） | tasks:write |
 | identities.list | 身元一覧（handles を含む） | identities:read |
