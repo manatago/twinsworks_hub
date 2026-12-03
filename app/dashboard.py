@@ -263,7 +263,7 @@ def _ops_html(task: dict, identities: list, tab: str) -> str:
     merge_html = ""
     if task["status"] != "archived":
         merge_html = (
-            '<p><strong>統合</strong>　この行を、残したいタスクの行にドラッグ＆ドロップしてください。</p>'
+            '<p class="merge-instructions">統合　この行を、残したいタスクの行にドラッグ＆ドロップしてください。</p>'
             f'<form hidden data-merge method="post" action="/tasks/{tid}/merge">'
             f'<input type="hidden" name="tab" value="{tab}">'
             '<input type="hidden" name="target_id"></form>'
@@ -537,7 +537,9 @@ _PAGE = """<!DOCTYPE html>
     border:1px solid #d1d5db; border-radius:8px; font-size:13px; background:#fff; }}
   .ops button {{ padding:6px 12px; font-size:13px; background:#f3f4f6;
     border:1px solid var(--line); color:var(--ink); }}
-  .ops details summary {{ cursor:pointer; font-size:13px; color:var(--muted); }}
+  .ops details summary, .ops .merge-instructions {{ font-size:13px; color:var(--muted); }}
+  .ops details summary {{ cursor:pointer; }}
+  .ops .merge-instructions {{ margin:0; }}
   .ops form.edit {{ display:flex; flex-direction:column; gap:8px; margin-top:8px; }}
   .ops form.edit label {{ align-items:flex-start; flex-direction:column; gap:4px; font-size:13px; }}
   .ops form.edit input[type="text"], .ops form.edit textarea {{ width:100%; }}
