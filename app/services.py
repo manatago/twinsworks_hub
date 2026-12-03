@@ -161,6 +161,16 @@ class TaskRevisionConflict(ValueError):
     """更新前提のタスク版が一致しない。"""
 
 
+def _lock_selected_project(conn, project: str | None):
+    if project:
+        available = conn.execute("""
+            SELECT singleton FROM project_repository_sync
+             WHERE singleton AND repositories @> %s FOR SHARE
+        """, (Jsonb([{"name": project}]),)).fetchone()
+        if not available:
+            raise ValueError("選んだリポジトリは共有候補にありません。一覧を開き直してください。")
+
+
 def tasks_update(task_id: str, title: str | None = None,
                  description: str | None = None,
                  owner_identity_id: str | None = None,
@@ -168,7 +178,8 @@ def tasks_update(task_id: str, title: str | None = None,
                  project: str | None = None,
                  priority: str | None = None,
                  completion_result: str | None = None,
-                 revision: datetime | None = None) -> dict:
+                 revision: datetime | None = None, *,
+                 validate_repository: bool = False) -> dict:
     """タスクの項目を部分的に修正する。
 
     None の項目は変更しない。due_at / owner_identity_id / project は
@@ -210,6 +221,8 @@ def tasks_update(task_id: str, title: str | None = None,
         where += " AND updated_at = %s"
         params.append(revision)
     with db.connect() as conn:
+        if validate_repository:
+            _lock_selected_project(conn, project)
         task = _row(
             conn,
             f"UPDATE tasks SET {', '.join(sets)} WHERE {where} RETURNING {_TASK_COLUMNS}",
@@ -630,11 +643,13 @@ def candidates_list():
 
 
 def candidates_decide(candidate_id, revision, action, title, description, owner, project,
-                      due_at, target_id):
+                      due_at, target_id, *, validate_repository: bool = False):
     auth.require_scope("tasks:write")
     if not title.strip() or action not in ("save", "held", "pending", "dismissed", "confirmed"):
         raise ValueError("タイトルまたは操作が無効です。")
     with db.connect() as conn:
+        if validate_repository:
+            _lock_selected_project(conn, project)
         row = _row(conn, "SELECT * FROM task_candidates WHERE id=%s FOR UPDATE", (candidate_id,))
         if not row or row["revision"] != revision or row["state"] == "confirmed":
             raise ValueError("他の操作で更新されています。一覧を開き直してください。")

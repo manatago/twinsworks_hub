@@ -933,6 +933,7 @@ def task_edit(task_id: str, title: str = Form(...),
                 task_id, title=title, description=description,
                 owner_identity_id=owner_identity_id, due_at=due,
                 project=project_repositories.project_change(repository), priority=priority,
+                validate_repository=True,
             )
     except ValueError as e:
         return _error(str(e))
@@ -1083,7 +1084,7 @@ def candidate_action(candidate_id: str, revision: int = Form(...), action: str =
         with _writeable():
             services.candidates_decide(candidate_id, revision, action, title, description, owner or None,
                                        project_repositories.project_change(repository), f"{due}T00:00:00+09:00" if due else None,
-                                       None if target_id == "new" else target_id)
+                                       None if target_id == "new" else target_id, validate_repository=True)
     except ValueError as exc:
         return _error(str(exc))
     suffix = "&status=" + filter_state if filter_state in CANDIDATE_STATES else ""

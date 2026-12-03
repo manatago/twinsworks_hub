@@ -23,14 +23,14 @@ def snapshot():
     return db.to_jsonable(row)
 
 
-def load_repositories(selected: str | None = None):
+def load_repositories():
     with db.connect() as conn:
         rows = conn.execute("""
             SELECT r->>'name' AS name FROM project_repository_sync,
                    jsonb_array_elements(repositories) AS r
-             WHERE singleton AND (%s::text IS NULL OR r->>'name' = %s)
+             WHERE singleton
              ORDER BY lower(r->>'name')
-        """, (selected, selected)).fetchall()
+        """).fetchall()
     return [r["name"] for r in rows]
 
 
@@ -39,8 +39,6 @@ def project_change(value: str) -> str | None:
         return None
     if value == "@clear":
         return ""
-    if value not in load_repositories(value):
-        raise ValueError("選んだリポジトリは共有候補にありません。一覧を開き直してください。")
     return value
 
 

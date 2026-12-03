@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 from psycopg.conninfo import make_conninfo
 from psycopg.sql import Identifier, SQL
 
-from app import project_repositories as projects
+from app import dashboard, project_repositories as projects
 from scripts import sync_project_repositories as worker
 
 URL = os.environ.get("MINUTES_TEST_DATABASE_URL")
@@ -31,9 +31,10 @@ class SyncTest(unittest.TestCase):
         url = make_conninfo(URL, options="-csearch_path=" + schema)
         self.enterContext(patch.dict(os.environ, DATABASE_URL=url))
         with psycopg.connect(url) as conn:
-            conn.execute(MIGRATION.read_text())
+            for migration in sorted(MIGRATION.parent.glob("*.sql")):
+                conn.execute(migration.read_text())
         app = FastAPI()
-        app.include_router(projects.router)
+        app.include_router(dashboard.router)
         app.dependency_overrides[projects.require_sync_key] = lambda: None
         self.client = self.enterContext(TestClient(app))
         self.base = "/projects/repositories"
@@ -68,8 +69,7 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(projects.load_repositories(), ["owner/old"])
         self.assertEqual(self.wait(), next_gen)
         self.assertTrue(self.submit(next_gen, [{"id": 1, "name": "owner/renamed"}]))
-        with self.assertRaises(ValueError):
-            projects.project_change("owner/old")
+        self.assertEqual(projects.load_repositories(), ["owner/renamed"])
         self.request()
         last = self.wait()
         self.assertTrue(self.submit(last, []))
@@ -78,6 +78,39 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(state["repositories"], [])
         self.assertIsNotNone(state["synced_at"])
         self.assertEqual(state["completed"], state["requested"])
+
+    def test_concurrent_withdrawal_blocks_edit_and_confirmation(self):
+        self.assertTrue(self.submit(self.wait(), [{"id": 1, "name": "owner/old"}]))
+        with projects.db.connect() as conn:
+            task = conn.execute("INSERT INTO tasks(title, project) VALUES ('original', 'legacy') RETURNING id").fetchone()["id"]
+            doc = conn.execute("INSERT INTO documents(title) VALUES ('doc') RETURNING id").fetchone()["id"]
+            candidate = conn.execute("""INSERT INTO task_candidates(document_id, item_key, title, project)
+                VALUES (%s, 'item', 'original', 'legacy') RETURNING id""", (doc,)).fetchone()["id"]
+        data = {"repository": "owner/old", "title": "changed", "action": "confirmed",
+                "revision": 1, "target_id": "new"}
+        with ThreadPoolExecutor(2) as pool:
+            # The previous snapshot is still visible to ordinary reads until this withdrawal commits.
+            with projects.db.connect() as publisher:
+                publisher.execute("UPDATE project_repository_sync SET repositories = '[]' WHERE singleton")
+                edit = pool.submit(self.client.post, f"/tasks/{task}/edit", data=data, follow_redirects=False)
+                confirm = pool.submit(self.client.post, f"/candidates/{candidate}", data=data, follow_redirects=False)
+                time.sleep(.15)
+                self.assertFalse(edit.done())
+                self.assertFalse(confirm.done())
+            self.assertEqual(edit.result(timeout=4).status_code, 400)
+            self.assertEqual(confirm.result(timeout=4).status_code, 400)
+        with projects.db.connect() as conn:
+            self.assertEqual(conn.execute("SELECT title, project FROM tasks").fetchall(),
+                             [{"title": "original", "project": "legacy"}])
+            self.assertEqual(conn.execute("SELECT state, project FROM task_candidates").fetchall(),
+                             [{"state": "pending", "project": "legacy"}])
+        # Legacy values remain editable without ever appearing in the snapshot.
+        self.assertEqual(self.client.post(f"/tasks/{task}/edit", data={"title": "kept"},
+                                          follow_redirects=False).status_code, 303)
+        self.assertEqual(self.client.post(f"/candidates/{candidate}", data=dict(data, repository=""),
+                                          follow_redirects=False).status_code, 303)
+        with projects.db.connect() as conn:
+            self.assertEqual(conn.execute("SELECT DISTINCT project FROM tasks").fetchall(), [{"project": "legacy"}])
 
     def test_heartbeat_keeps_only_the_current_collection_online(self):
         generation = self.wait()

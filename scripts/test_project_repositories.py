@@ -63,18 +63,15 @@ class DashboardRepositoryTest(unittest.TestCase):
         app.include_router(dashboard.router)
         self.client = TestClient(app)
 
-    def test_edit_preserves_legacy_and_rejects_withdrawn_repo(self):
-        with patch("app.dashboard.services.tasks_update") as update, patch.object(
-            projects, "load_repositories", return_value=[]
-        ) as lookup:
+    def test_edit_validates_project_with_the_write(self):
+        with patch("app.dashboard.services.tasks_update") as update:
             self.client.post("/tasks/example/edit", data={"title": "Other edit"}, follow_redirects=False)
             self.assertIsNone(update.call_args.kwargs["project"])
-            lookup.assert_not_called()
-            response = self.client.post("/tasks/example/edit", data={
-                "title": "Other edit", "repository": "org/gone",
-            })
-            self.assertEqual(response.status_code, 400)
-            self.assertEqual(update.call_count, 1)
+            self.client.post("/tasks/example/edit", data={
+                "title": "Other edit", "repository": "org/new",
+            }, follow_redirects=False)
+            self.assertEqual(update.call_args.kwargs["project"], "org/new")
+            self.assertTrue(update.call_args.kwargs["validate_repository"])
 
     def test_legacy_forms_require_reload_before_writing(self):
         with patch("app.dashboard.services.tasks_update") as update, patch(
@@ -89,9 +86,7 @@ class DashboardRepositoryTest(unittest.TestCase):
             decide.assert_not_called()
 
     def test_confirm_new_task_passes_selected_name(self):
-        with patch("app.dashboard.services.candidates_decide") as decide, patch.object(
-            projects, "load_repositories", return_value=["manatago/same"]
-        ):
+        with patch("app.dashboard.services.candidates_decide") as decide:
             response = self.client.post("/candidates/example", data={
                 "action": "confirmed", "revision": 3, "title": "New task", "target_id": "new",
                 "repository": "manatago/same",
@@ -99,6 +94,7 @@ class DashboardRepositoryTest(unittest.TestCase):
         self.assertEqual(response.status_code, 303)
         self.assertEqual(decide.call_args.args[6], "manatago/same")
         self.assertIsNone(decide.call_args.args[-1])
+        self.assertTrue(decide.call_args.kwargs["validate_repository"])
 
     def test_cached_options_without_any_github_token(self):
         with patch.object(projects, "load_repositories", return_value=["a/b"]):
