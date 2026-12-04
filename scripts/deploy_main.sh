@@ -8,8 +8,8 @@ state=$(git rev-parse --absolute-git-dir)/production-deploy
 mkdir -p "$state"
 exec 9>"$state/lock"
 flock -n 9 || exit 0
-[[ $(git branch --show-current) == main ]]
-[[ -z $(git status --porcelain --untracked-files=normal) ]]
+[[ $(git branch --show-current) == main ]] || { echo "Deployment paused: expected main branch" >&2; exit 1; }
+[[ -z $(git status --porcelain --untracked-files=normal) ]] || { echo "Deployment paused: checkout has local changes" >&2; exit 1; }
 git fetch --quiet origin refs/heads/main:refs/remotes/origin/main
 target=$(git rev-parse refs/remotes/origin/main)
 if [[ -f "$state/verified" && $(cat "$state/verified") == "$target" && $(git rev-parse HEAD) == "$target" ]]; then
@@ -18,7 +18,7 @@ fi
 git merge --ff-only "$target"
 [[ $(git rev-parse HEAD) == "$target" ]]
 docker compose build app worker
-docker compose up -d --wait db
+docker compose up -d --wait --no-recreate db
 backup_dir=backups/automatic
 mkdir -p "$backup_dir"
 if [[ ! -s "$backup_dir/$target.sql" ]]; then
@@ -34,6 +34,7 @@ if [[ ! -s "$backup_dir/$target.sql" ]]; then
         rm -- "$old"
     done
 fi
+docker compose up -d --wait db
 bash scripts/apply_migrations.sh
 docker compose up -d --no-deps app worker
 for attempt in {1..30}; do
