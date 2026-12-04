@@ -31,3 +31,15 @@ docker compose build app worker
 docker compose up -d --wait db
 bash scripts/apply_migrations.sh && docker compose up -d --no-deps app worker
 ```
+
+## main の自動反映
+
+本番ユーザーの cron が毎分 GitHub の main を確認する。PCの起動やSSH共有接続は初回設定後の動作に不要。VPSにはリポジトリの読み取り権限と Docker Compose の実行権限が必要。
+
+本番ホストにこのリポジトリの `scripts/deploy_main.sh` を `~/.local/bin/twinsworks-deploy-main` としてインストールし、既存の crontab に以下を1行追加する。デプロイスクリプト自体を変更した場合はホスト側のコピーも更新する。
+
+```cron
+* * * * * /bin/bash "$HOME/.local/bin/twinsworks-deploy-main" "$HOME/twinsworks_hub" 2>&1 | /usr/bin/logger -t twinsworks-deploy
+```
+
+ビルド、DBの起動・準備完了待ち、DBバックアップ、未適用の移行、Compose更新、DBを含むヘルスチェックの順で実行する。成功したコミットを本番チェックアウトの `.git/production-deploy/verified` に記録し、失敗した場合は次の確認で再試行する。自動バックアップは `backups/automatic/` に成功した最新7件を保持する。手動バックアップは別に保管する。同時実行はロックで防ぐ。更新履歴は `journalctl -t twinsworks-deploy` で確認できる。
