@@ -6,7 +6,7 @@ from unittest.mock import patch
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app import dashboard
+from app import dashboard, minutes_revisions
 
 
 class ManualTaskEntryTest(unittest.TestCase):
@@ -17,7 +17,25 @@ class ManualTaskEntryTest(unittest.TestCase):
         os.environ.pop("DASHBOARD_PUBLIC_ORIGIN", None)
         app = FastAPI()
         app.include_router(dashboard.router)
+        app.include_router(minutes_revisions.router)
         self.client = TestClient(app, base_url="https://dashboard.test")
+
+    def test_new_task_from_every_tab(self):
+        with (patch.object(dashboard.minutes_match, "dashboard_tasks", return_value=[]),
+              patch.object(dashboard.services, "identities_list", return_value=[]),
+              patch.object(dashboard.services, "candidates_list", return_value=[]),
+              patch.object(dashboard.services, "candidate_revisions_list", return_value=[])):
+            for tab in ("active", "done", "candidates"):
+                with self.subTest(tab=tab):
+                    page = self.client.get("/", params={"tab": tab})
+                    self.assertIn('>新規登録</summary>', page.text)
+                    self.assertIn('action="/tasks" method="post"', page.text)
+            link = "/?new_task=1#new-task"
+            revisions = self.client.get("/candidate-revisions")
+            self.assertIn(f'href="{link}">新規登録</a>', revisions.text)
+            page = self.client.get(link)
+            self.assertIn('<details class="new-task" id="new-task" open>', page.text)
+            self.assertIn('action="/tasks" method="post"', page.text)
 
     @patch.object(dashboard.services, "tasks_create")
     def test_requires_same_origin(self, create):

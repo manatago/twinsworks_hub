@@ -565,7 +565,7 @@ _PAGE = """<!DOCTYPE html>
   <section class="card">
     <h2>タスク一覧</h2>
     <p id="merge-hint"><strong>タスクの統合方法</strong>　確定後のタスクは、まとめたい行を残したい行にドラッグ＆ドロップして統合します。</p>
-    <details class="new-task"><summary class="btn-primary">新規登録</summary>
+    <details class="new-task" id="new-task"{new_task_open}><summary class="btn-primary">新規登録</summary>
       <div class="ops"><form class="edit" action="/tasks" method="post">
         <label>タイトル（必須）<input type="text" name="title" required></label>
         <label>説明<textarea name="description" rows="3"></textarea></label>
@@ -630,7 +630,7 @@ def _options(values, current, labels=None):
 
 @router.get("/", response_class=HTMLResponse)
 def dashboard(tab: str | None = None, status: str | None = None,
-              owner: str | None = None, project: str | None = None):
+              owner: str | None = None, project: str | None = None, new_task: bool = False):
     tab = tab if tab in ("done", "candidates") else "active"
     now = datetime.now(timezone.utc)
     today = now.astimezone(JST).date()
@@ -742,6 +742,7 @@ def dashboard(tab: str | None = None, status: str | None = None,
         sidebar=_research_sidebar(),
         counts=counts_html,
         tabs=tabs_html,
+        new_task_open=" open" if new_task else "",
         new_owner_options=_options(owners, "", owners),
         new_project_select=_project_select(None),
         tab=tab,

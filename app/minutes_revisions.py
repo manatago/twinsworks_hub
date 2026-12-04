@@ -61,7 +61,8 @@ def revisions():
         article{{border-top:1px solid #bbb;padding-bottom:1rem}}table{{width:100%;table-layout:fixed}}
         th,td{{text-align:left;vertical-align:top;padding:.4rem;overflow-wrap:anywhere;white-space:pre-wrap}}
         th:first-child{{width:18%}}button{{font:inherit;padding:.35rem .7rem;margin:.7rem .4rem 0 0}}
-        </style><main><a href="/">タスク一覧へ</a><h1>議事録の変更案</h1>{cards}</main></html>"""
+        </style><main><nav><a href="/">タスク一覧へ</a> · <a href="/?new_task=1#new-task">新規登録</a></nav>
+        <h1>議事録の変更案</h1>{cards}</main></html>"""
 
 
 @router.post("/candidate-revisions/{candidate_id}")
