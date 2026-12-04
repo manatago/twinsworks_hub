@@ -18,12 +18,23 @@ fi
 git merge --ff-only "$target"
 [[ $(git rev-parse HEAD) == "$target" ]]
 docker compose build app worker
-if [[ ! -f "$state/backup-$target" ]]; then
-    bash scripts/backup_db.sh
-    touch "$state/backup-$target"
+docker compose up -d --wait db
+backup_dir=backups/automatic
+mkdir -p "$backup_dir"
+if [[ ! -s "$backup_dir/$target.sql" ]]; then
+    partial="$backup_dir/current.partial"
+    trap 'rm -f -- "$partial"' EXIT
+    docker compose exec -T db sh -c 'exec pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB"' > "$partial"
+    [[ -s "$partial" ]]
+    mv "$partial" "$backup_dir/$target.sql"
+    trap - EXIT
+    # この処理専用のダンプだけを新しい順に7件保持する。
+    mapfile -t backups < <(ls -1t "$backup_dir"/*.sql)
+    for old in "${backups[@]:7}"; do
+        rm -- "$old"
+    done
 fi
 bash scripts/apply_migrations.sh
-docker compose up -d db
 docker compose up -d --no-deps app worker
 for attempt in {1..30}; do
     if curl --silent --fail --max-time 3 http://127.0.0.1:8000/health |
