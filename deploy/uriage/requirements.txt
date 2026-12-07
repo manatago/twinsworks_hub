@@ -1,0 +1,8 @@
+# uriage（売上ダッシュボード）の閲覧用 Streamlit コンテナが使うライブラリ。
+# Mac 側（~/uriage/.venv）と同じ版に揃える。取得系（playwright 等）は入れない。
+streamlit==1.56.0
+plotly==6.7.0
+pandas==3.0.2
+numpy==2.4.4
+scipy==1.17.1
+scikit-learn==1.8.0

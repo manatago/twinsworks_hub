@@ -6,14 +6,15 @@
 git clone https://github.com/manatago/twinsworks_hub.git
 cd twinsworks_hub
 cp .env.example .env   # パスワード等を設定する（.env は Git に入れない）
-docker compose build app worker
+docker compose build app worker uriage
 docker compose up -d --wait db
-bash scripts/apply_migrations.sh && docker compose up -d --no-deps app worker
+bash scripts/apply_migrations.sh && docker compose up -d --no-deps app worker uriage
 ```
 
 - イメージビルドはデプロイ先で行う（Mac の ARM と VPS の x86 でアーキテクチャが違うため）
 - アプリはホストの `127.0.0.1:8000` で待ち受ける。テールネット内への公開は Tailscale Serve で行う
 - Postgres のポートは公開しない
+- `uriage` コンテナは `/srv/uriage`（Mac から同期）が無いと起動しない。初回は [uriage.md](uriage.md) の手順で用意する
 
 ## バックアップ
 
@@ -27,9 +28,9 @@ bash scripts/backup_db.sh   # backups/ にダンプを出す（Git 管理外）
 
 ```bash
 git pull
-docker compose build app worker
+docker compose build app worker uriage
 docker compose up -d --wait db
-bash scripts/apply_migrations.sh && docker compose up -d --no-deps app worker
+bash scripts/apply_migrations.sh && docker compose up -d --no-deps app worker uriage
 ```
 
 ## main の自動反映

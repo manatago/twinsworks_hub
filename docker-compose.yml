@@ -32,6 +32,8 @@ services:
       # Research リポジトリの clone（xvps 上の ~/research）を読み取り専用で取り込む。
       # アプリは reports/collect_dashboards/ の配信と pull_status.json の参照だけに使う。
       - /home/sin/research:/research:ro
+      # uriage（売上）の同期先。サイドバーの最終同期時刻（sync_status.json）を読むだけ。
+      - ${URIAGE_DIR:-/srv/uriage}:/uriage:ro
 
   worker:
     build: .
@@ -43,6 +45,17 @@ services:
     depends_on:
       db:
         condition: service_healthy
+    restart: unless-stopped
+
+  uriage:
+    # 売上ダッシュボード（~/uriage の Streamlit）の閲覧専用コピー。
+    # 取得は Mac 側で行い、コード・DB・サムネイルを URIAGE_DIR へ定期同期する。
+    build: deploy/uriage
+    volumes:
+      - ${URIAGE_DIR:-/srv/uriage}:/uriage:ro
+    ports:
+      # Tailscale Serve の /uriage から転送する。ホスト側は localhost のみ。
+      - "127.0.0.1:8501:8501"
     restart: unless-stopped
 
 volumes:

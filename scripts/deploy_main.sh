@@ -17,7 +17,7 @@ if [[ -f "$state/verified" && $(cat "$state/verified") == "$target" && $(git rev
 fi
 git merge --ff-only "$target"
 [[ $(git rev-parse HEAD) == "$target" ]]
-docker compose build app worker
+docker compose build app worker uriage
 docker compose up -d --wait --no-recreate db
 backup_dir=backups/automatic
 mkdir -p "$backup_dir"
@@ -36,11 +36,12 @@ if [[ ! -s "$backup_dir/$target.sql" ]]; then
 fi
 docker compose up -d --wait db
 bash scripts/apply_migrations.sh
-docker compose up -d --no-deps app worker
+docker compose up -d --no-deps app worker uriage
 for attempt in {1..30}; do
     if curl --silent --fail --max-time 3 http://127.0.0.1:8000/health |
         python3 -c 'import json,sys; h=json.load(sys.stdin); sys.exit(not (h.get("status")=="ok" and h.get("db") is True))' 2>/dev/null &&
-        docker compose ps --status running --services | grep -qx worker; then
+        docker compose ps --status running --services | grep -qx worker &&
+        curl --silent --fail --max-time 3 http://127.0.0.1:8501/uriage/_stcore/health >/dev/null; then
         echo "$target" > "$state/verified.tmp"
         mv "$state/verified.tmp" "$state/verified"
         echo "Production verified: $target"
