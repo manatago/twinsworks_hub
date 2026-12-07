@@ -374,6 +374,24 @@ RESEARCH_ITEMS = [
 ]
 
 
+def _uriage_link() -> str:
+    """売上ダッシュボード（/uriage、別コンテナの Streamlit）へのリンク。
+
+    最終同期は Mac の同期スクリプトが書く sync_status.json から読む
+    （URIAGE_DIR、既定 /uriage。読み取り専用マウント）。
+    """
+    base = os.environ.get("URIAGE_DIR", "/uriage")
+    upd = ""
+    try:
+        with open(os.path.join(base, "sync_status.json"), encoding="utf-8") as f:
+            synced = (json.load(f).get("synced_at") or "").strip()
+        if synced:
+            upd = f'<span class="upd">最終同期：{html.escape(synced)}</span>'
+    except Exception:
+        pass
+    return f'<a href="/uriage/">売上ダッシュボード</a>{upd}'
+
+
 def _research_sidebar() -> str:
     """左サイドバー。共有タスクへの導線と、Research サマリーへのリンク。
 
@@ -403,7 +421,9 @@ def _research_sidebar() -> str:
         '<div class="brand">twins works</div>'
         '<a href="/" class="active">共有タスク</a>'
         '<a href="/digest">朝の速報</a>'
-        '<div class="sec">Research サマリー</div>'
+        '<div class="sec">売上</div>'
+        + _uriage_link()
+        + '<div class="sec">Research サマリー</div>'
         + "".join(items)
         + '<p class="foot">サマリーは xvps 上の clone から配信しています（毎時自動 Pull）。</p>'
     )

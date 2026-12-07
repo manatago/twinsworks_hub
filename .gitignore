@@ -5,3 +5,4 @@ __pycache__/
 backups/
 *.dump
 .DS_Store
+.playwright-mcp/
