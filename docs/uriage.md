@@ -7,7 +7,7 @@ manatago の売上ダッシュボード（リポジトリ `manatago/manga_uriage
 
 ```
 Mac（~/uriage）                                   xvps
-  launchd: DLsite/FANZA 取得（ログイン済み Chrome B）
+  launchd: DLsite/FANZA 取得（HTTP。保存済み Cookie を使い、常駐ブラウザなし）
   launchd: hub-sync（30分ごと）
     sqlite3 .backup → rsync over Tailscale  ──▶  /srv/uriage/{src,data/sales.db,data/thumbs,sync_status.json}
                                                     │ 読み取り専用マウント
@@ -16,8 +16,9 @@ Mac（~/uriage）                                   xvps
                                                   Tailscale Serve: /uriage → 127.0.0.1:8501/uriage
 ```
 
-- 取得を VPS に移さない理由: 取得は Mac 上のログイン済み Chrome（Google OAuth の DLsite、FANZA）の
-  セッションに依存し、セッション切れ時の再ログインも Mac で行うため。
+- 取得を VPS に移さない理由: 取得自体は HTTP だけで動くが、ログインが切れたときの再ログイン
+  （DLsite は Google OAuth、FANZA は reCAPTCHA 付きで 5〜10 日ごと）は人が Mac 上で
+  `scripts/login.sh` を実行して行うため。
 - VPS 版は `URIAGE_READONLY=1` で動く。取得ボタンとキャラ属性の編集・保存は出さない
   （DB は同期のたびに上書きされるので、VPS 側で書いても消える）。
 - コードもイメージに入れず同期で送る。ライブラリだけ `deploy/uriage/requirements.txt` で固定する。
