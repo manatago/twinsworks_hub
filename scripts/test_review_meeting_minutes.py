@@ -77,11 +77,10 @@ class MinutesTest(unittest.TestCase):
                     output.write_text(json.dumps(result if version is None else dict(result, processed=[])))
                 with (patch.object(minutes, "STATE", state), patch.object(minutes, "extract", extract),
                       patch.object(minutes, "call_tool", return_value="id") as mcp):
+                    minutes.main()
                     if version is None:
-                        with self.assertRaises(ValueError):
-                            minutes.main()
-                    else:
-                        minutes.main()
+                        retry = json.loads(next(state.glob("review-*.json")).read_text())["retry"]
+                        self.assertTrue(any(doc["id"] in msg for msg in retry))
                     self.assertEqual(mcp.call_count, int(version == 1))
                     self.assertFalse((state / "outbox.json").exists())
                     if version == 2:
@@ -163,15 +162,277 @@ class MinutesTest(unittest.TestCase):
                     minutes.main()
                 changed = dict(item, kind="changed", due_date="2026-12-04")
                 doc["items"] = [changed, dict(changed, item_key="unexpected-key")]
-                with self.assertRaises(ValueError):
-                    minutes.main()
+                minutes.main()
                 self.assertEqual(publish.call_count, 2)
+                self.assertIn("legacy", (state / "error.log").read_text())
                 doc["items"] = [changed]
                 minutes.main()
                 self.assertEqual(prompts[-1]["seen"], {"legacy": "2026-12-01T12:00:00Z"})
                 self.assertIn(result["review"], (state / "inbox.md").read_text())
                 self.assertEqual(publish.call_count, 4)
                 self.assertEqual(publish.call_args.args[1]["source_revision"], "2026-12-02T12:00:00+09:00")
+
+    def run_once(self, state, result, published=None):
+        def extract(prompt, output):
+            output.write_text(json.dumps(result))
+        calls = [] if published is None else published
+        def tool(name, arguments):
+            calls.append((name, arguments))
+            return arguments.get("external_id", "doc")
+        with (patch.object(minutes, "STATE", state), patch.object(minutes, "extract", extract),
+              patch.object(minutes, "call_tool", side_effect=tool)):
+            minutes.main()
+        return calls
+
+    def test_invalid_document_is_isolated_and_retried(self):
+        good = {"id": "good", "title": "会議A", "modified_time": "2026-12-05T00:00:00Z",
+                "items": [{"kind": "new", "item_key": "a", "title": "作業A", "description": "合意"}]}
+        bad = {"id": "bad", "title": "会議B", "modified_time": "2026-12-08T00:00:00Z",
+               "items": [{"kind": "new", "item_key": "b", "title": "作業B", "description": "合意",
+                          "due_date": "火曜日"}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            calls = self.run_once(state, {"listed": True, "processed": [good, bad], "review": "候補",
+                                          "retry": [], "has_changes": False})
+            self.assertEqual([args.get("external_id") or args["item_key"] for _, args in calls], ["good", "a"])
+            saved = json.loads(next(state.glob("review-*.json")).read_text())
+            self.assertEqual([doc["id"] for doc in saved["processed"]], ["good"])
+            self.assertTrue(any("bad" in msg for msg in saved["retry"]))
+            self.assertIn("bad", saved["review"])
+            self.assertIn("bad", (state / "error.log").read_text())
+            self.assertTrue((state / "pending").exists())
+            self.assertEqual(saved["excluded"], ["bad"])
+            prompts = []
+            fixed = dict(bad, items=[dict(bad["items"][0], due_date="2026-12-15")])
+            def extract(prompt, output):
+                prompts.append(json.loads(prompt[len(minutes.PROMPT):]))
+                output.write_text(json.dumps({"listed": True, "processed": [fixed], "review": "再抽出",
+                                              "retry": [], "has_changes": False}))
+            sent = []
+            with (patch.object(minutes, "STATE", state), patch.object(minutes, "extract", extract),
+                  patch.object(minutes, "call_tool", side_effect=lambda n, a: sent.append(a) or "doc")):
+                minutes.main()
+            self.assertEqual(prompts[0]["seen"], {"good": good["modified_time"]})
+            self.assertEqual(prompts[0]["previous"], [])
+            self.assertEqual([a.get("item_key") for a in sent], [None, "b"])
+            self.assertFalse((state / "pending").exists())
+
+    def test_document_with_mixed_items_is_held_entirely(self):
+        doc = {"id": "mixed", "title": "会議", "modified_time": "2026-12-05T00:00:00Z",
+               "items": [{"kind": "new", "item_key": "ok", "title": "正常", "description": "合意"},
+                         {"kind": "new", "item_key": "ng", "title": "不備", "description": "合意",
+                          "owner_name": ["二人"]}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            calls = self.run_once(Path(tmp), {"listed": True, "processed": [doc], "review": "候補",
+                                              "retry": [], "has_changes": False})
+            self.assertEqual(calls, [])
+
+    def test_all_documents_excluded_keeps_retry_pending_and_log(self):
+        doc = {"id": "only", "title": "会議", "modified_time": "2026-12-05T00:00:00",
+               "items": []}
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            calls = self.run_once(state, {"listed": True, "processed": [doc], "review": "",
+                                          "retry": [], "has_changes": False})
+            self.assertEqual(calls, [])
+            saved = json.loads(next(state.glob("review-*.json")).read_text())
+            self.assertEqual(saved["processed"], [])
+            self.assertTrue(any("only" in msg for msg in saved["retry"]))
+            self.assertTrue((state / "pending").exists())
+            self.assertIn("only", (state / "error.log").read_text())
+
+    def test_exclusion_and_send_failure_resend_only_accepted(self):
+        good = {"id": "good", "title": "会議A", "modified_time": "2026-12-05T00:00:00Z",
+                "items": [{"kind": "new", "item_key": "a", "title": "作業A", "description": "合意"}]}
+        bad = {"id": "bad", "title": "会議B", "modified_time": "2026-12-08T00:00:00Z",
+               "items": [{"kind": "unknown", "item_key": "b", "title": "作業B", "description": "合意"}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            good["items"].append({"kind": "new", "item_key": "a2", "title": "作業A2", "description": "合意"})
+            first = []
+            def flaky(name, args):
+                first.append(args)
+                if args.get("item_key") == "a2":
+                    raise TimeoutError("途絶")
+                return "doc"
+            with self.assertRaises(TimeoutError):
+                with (patch.object(minutes, "STATE", state),
+                      patch.object(minutes, "extract", lambda prompt, output: output.write_text(json.dumps(
+                          {"listed": True, "processed": [good, bad], "review": "候補", "retry": [],
+                           "has_changes": False}))),
+                      patch.object(minutes, "call_tool", side_effect=flaky)):
+                    minutes.main()
+            self.assertEqual([a.get("external_id") or a["item_key"] for a in first], ["good", "a", "a2"])
+            outbox = json.loads((state / "outbox.json").read_text())
+            self.assertEqual([d["id"] for d in outbox["processed"]], ["good"])
+            self.assertEqual(outbox["excluded"], ["bad"])
+            self.assertFalse(list(state.glob("review-*.json")))
+            sent = []
+            with (patch.object(minutes, "STATE", state),
+                  patch.object(minutes, "extract", lambda prompt, output: output.write_text(json.dumps(
+                      {"listed": True, "processed": [], "review": "", "retry": [], "has_changes": False}))),
+                  patch.object(minutes, "call_tool", side_effect=lambda n, a: sent.append(a) or "doc")):
+                minutes.main()
+            self.assertEqual([a.get("external_id") or a["item_key"] for a in sent], ["good", "a", "a2"])
+            self.assertFalse((state / "outbox.json").exists())
+
+    def test_changed_item_from_other_document_is_published_as_new(self):
+        old = {"id": "old-doc", "title": "前回", "modified_time": "2026-12-01T00:00:00Z",
+               "items": [{"kind": "new", "item_key": "shared", "title": "検証", "description": "合意"}]}
+        new = {"id": "new-doc", "title": "今回", "modified_time": "2026-12-12T00:00:00Z",
+               "items": [{"kind": "changed", "item_key": "shared", "title": "検証を具体化", "description": "合意"},
+                         {"kind": "new", "item_key": "fresh", "title": "新作業", "description": "合意"}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            self.run_once(state, {"listed": True, "processed": [old], "review": "前回",
+                                  "retry": [], "has_changes": False})
+            calls = self.run_once(state, {"listed": True, "processed": [new], "review": "今回",
+                                          "retry": [], "has_changes": True})
+            proposed = [args for name, args in calls if name == "candidates.propose"]
+            self.assertEqual([(a["document_id"], a["item_key"]) for a in proposed],
+                             [("new-doc", "shared"), ("new-doc", "fresh")])
+            saved = json.loads(sorted(state.glob("review-*.json"))[-1].read_text())
+            self.assertEqual([i["kind"] for i in saved["processed"][0]["items"]], ["new", "new"])
+            self.assertIs(saved["has_changes"], False)
+            self.assertTrue(any("shared" in msg and "old-doc" in msg and "new-doc" in msg
+                                for msg in saved["retry"]))
+            for text in (saved["review"], next(m for m in saved["retry"] if "shared" in m)):
+                for word in ("new-doc", "old-doc", "shared", "同じ作業の可能性"):
+                    self.assertIn(word, text)
+
+    def test_has_changes_is_recomputed_after_correction_and_exclusion(self):
+        first = {"id": "a", "title": "会議A", "modified_time": "2026-12-01T00:00:00Z",
+                 "items": [{"kind": "new", "item_key": "k1", "title": "作業1", "description": "合意"}]}
+        def item(kind, key):
+            return {"kind": kind, "item_key": key, "title": key, "description": "合意"}
+        with self.subTest("legit change remains"), tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            self.run_once(state, {"listed": True, "processed": [first], "review": "r", "retry": [], "has_changes": False})
+            updated = dict(first, modified_time="2026-12-02T00:00:00Z", items=[item("changed", "k1")])
+            other = {"id": "b", "title": "会議B", "modified_time": "2026-12-02T00:00:00Z", "items": [item("changed", "k1")]}
+            self.run_once(state, {"listed": True, "processed": [updated, other], "review": "r",
+                                  "retry": [], "has_changes": True})
+            saved = json.loads(sorted(state.glob("review-*.json"))[-1].read_text())
+            self.assertIs(saved["has_changes"], True)
+        with self.subTest("only change excluded"), tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            bad = {"id": "c", "title": "会議C", "modified_time": "2026-12-02T00:00:00Z", "items": [item("changed", "none")]}
+            good = {"id": "d", "title": "会議D", "modified_time": "2026-12-02T00:00:00Z", "items": [item("new", "k2")]}
+            calls = self.run_once(state, {"listed": True, "processed": [bad, good], "review": "r",
+                                          "retry": [], "has_changes": True})
+            self.assertEqual([a.get("external_id") or a["item_key"] for _, a in calls], ["d", "k2"])
+            saved = json.loads(next(state.glob("review-*.json")).read_text())
+            self.assertIs(saved["has_changes"], False)
+
+    def test_excluded_run_keeps_accepted_items_in_history(self):
+        def item(key):
+            return {"kind": "new", "item_key": key, "title": key, "description": "合意"}
+        clean = {"id": "clean", "title": "会議0", "modified_time": "2026-12-01T00:00:00Z", "items": [item("c")]}
+        good = {"id": "good", "title": "会議A", "modified_time": "2026-12-05T00:00:00Z", "items": [item("a")]}
+        bad = {"id": "bad", "title": "会議B", "modified_time": "2026-12-08T00:00:00Z",
+               "items": [dict(item("b"), kind=None)]}
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            self.run_once(state, {"listed": True, "processed": [clean], "review": "前回", "retry": [], "has_changes": False})
+            self.run_once(state, {"listed": True, "processed": [good, bad], "review": "今回", "retry": [], "has_changes": False})
+            prompts = []
+            def extract(prompt, output):
+                prompts.append(json.loads(prompt[len(minutes.PROMPT):]))
+                output.write_text(json.dumps({"listed": True, "processed": [], "review": "", "retry": [], "has_changes": False}))
+            with patch.object(minutes, "STATE", state), patch.object(minutes, "extract", extract):
+                minutes.main()
+            self.assertEqual(prompts[0]["previous"], ["前回"])
+            self.assertEqual(prompts[0]["previous_items"], [{"id": "clean", "items": clean["items"]},
+                                                            {"id": "good", "items": good["items"]}])
+
+    def test_document_level_branches(self):
+        def item(kind, key):
+            return {"kind": kind, "item_key": key, "title": key, "description": "合意"}
+        prior = {"id": "prior", "title": "前回", "modified_time": "2026-12-01T00:00:00Z", "items": [item("new", "p")]}
+        good = {"id": "good", "title": "会議", "modified_time": "2026-12-05T00:00:00Z", "items": [item("new", "g")]}
+        target = {"id": "target", "title": "対象", "modified_time": "2026-12-05T00:00:00Z"}
+        excluded_cases = {
+            "same document key as new": dict(prior, modified_time="2026-12-02T00:00:00Z", items=[item("new", "p")]),
+            "kind missing": dict(target, items=[{k: v for k, v in item("new", "x").items() if k != "kind"}]),
+            "modified_time missing": {k: v for k, v in dict(target, items=[item("new", "x")]).items() if k != "modified_time"},
+            "modified_time number": dict(target, modified_time=1, items=[item("new", "x")]),
+            "title empty": dict(target, title=" ", items=[item("new", "x")]),
+            "items not list": dict(target, items={"x": 1}),
+            "duplicate key": dict(target, items=[item("new", "x"), item("new", "x")]),
+        }
+        for name, doc in excluded_cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                state = Path(tmp)
+                self.run_once(state, {"listed": True, "processed": [prior], "review": "r", "retry": [], "has_changes": False})
+                calls = self.run_once(state, {"listed": True, "processed": [good, doc], "review": "r",
+                                              "retry": [], "has_changes": False})
+                self.assertEqual([a.get("external_id") or a["item_key"] for _, a in calls], ["good", "g"])
+                saved = json.loads(sorted(state.glob("review-*.json"))[-1].read_text())
+                self.assertEqual(saved["excluded"], [doc["id"]])
+        with self.subTest("other document key as new"), tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            self.run_once(state, {"listed": True, "processed": [prior], "review": "r", "retry": [], "has_changes": False})
+            doc = dict(target, items=[item("new", "p")])
+            calls = self.run_once(state, {"listed": True, "processed": [doc], "review": "r", "retry": [], "has_changes": False})
+            self.assertEqual([(a.get("document_id"), a.get("item_key")) for n, a in calls if n == "candidates.propose"],
+                             [("target", "p")])
+
+    def test_whole_output_errors_still_stop_and_are_logged(self):
+        doc = {"id": "d", "title": "会議", "modified_time": "2026-12-05T00:00:00Z",
+               "items": [{"kind": "new", "item_key": "a", "title": "作業", "description": "合意"}]}
+        base = {"listed": True, "processed": [doc], "review": "x", "retry": [], "has_changes": False}
+        cases = [dict(base, listed=False), dict(base, processed=[doc, doc]), dict(base, has_changes=True),
+                 dict(base, has_changes="no"), dict(base, review=""), dict(base, review=None),
+                 dict(base, retry="text"), dict(base, retry=[1]), dict(base, processed={"id": "d"}),
+                 dict(base, processed=["d"]), dict(base, processed=[dict(doc, id="")]),
+                 dict(base, processed=[{k: v for k, v in doc.items() if k != "id"}]),
+                 dict(base, processed=[dict(doc, items=[dict(doc["items"][0], kind="changed")])]), "not json"]
+        for result in cases:
+            with self.subTest(result=result), tempfile.TemporaryDirectory() as tmp:
+                state = Path(tmp)
+                published = []
+                def extract(prompt, output):
+                    output.write_text(result if isinstance(result, str) else json.dumps(result))
+                with (patch.object(minutes, "STATE", state), patch.object(minutes, "extract", extract),
+                      patch.object(minutes, "call_tool", side_effect=lambda n, a: published.append(a) or "id")):
+                    with self.assertRaises((RuntimeError, ValueError)):
+                        minutes.main()
+                self.assertEqual(published, [])
+                self.assertFalse((state / "outbox.json").exists())
+                self.assertFalse(list(state.glob("review-*.json")))
+                self.assertRegex((state / "error.log").read_text(), r"(RuntimeError|ValueError|JSONDecodeError)")
+
+    def test_unwritable_error_log_does_not_block_valid_documents(self):
+        good = {"id": "good", "title": "会議A", "modified_time": "2026-12-05T00:00:00Z",
+                "items": [{"kind": "new", "item_key": "a", "title": "作業A", "description": "合意"}]}
+        bad = {"id": "bad", "title": "会議B", "modified_time": "2026-12-08T00:00:00Z",
+               "items": [{"kind": "new", "item_key": "b", "title": "作業B", "description": "合意",
+                          "due_date": "火曜日"}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            with (patch("sys.stderr", new_callable=io.StringIO) as err,
+                  patch.object(minutes, "log_error", side_effect=PermissionError("書けない"))):
+                calls = self.run_once(state, {"listed": True, "processed": [good, bad], "review": "候補",
+                                              "retry": [], "has_changes": False})
+            self.assertEqual([a.get("external_id") or a["item_key"] for _, a in calls], ["good", "a"])
+            saved = json.loads(next(state.glob("review-*.json")).read_text())
+            self.assertTrue(any("bad" in msg for msg in saved["retry"]))
+            self.assertIn("bad", err.getvalue())
+
+    def test_extract_keeps_codex_stderr(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            key = state / "test.key"
+            key.write_text("fake")
+            with (patch.object(minutes, "STATE", state),
+                  patch.dict(minutes.os.environ, MINUTES_MCP_URL="http://127.0.0.1/mcp",
+                             MINUTES_MCP_KEY_FILE=str(key)),
+                  patch.object(minutes.subprocess, "run") as launch):
+                minutes.extract("test", state / "output")
+            self.assertEqual(Path(launch.call_args.kwargs["stderr"].name), state / "extract-stderr.log")
+
+    def test_prompt_limits_changed_to_same_document(self):
+        self.assertIn("同じ Drive 文書", minutes.PROMPT)
 
     def test_resume_and_updated_document(self):
         docs = set()
