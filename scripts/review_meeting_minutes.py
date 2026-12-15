@@ -26,6 +26,8 @@ PROMPT = """Google Drive コネクタで共有フォルダ 1INlk-g9LT3mbUnjtC98U
 出力は JSON オブジェクトのみ。listed は全ページ列挙成功の真偽、processed は本文確認済みの新規・更新分の
 配列（各要素は id、Drive のタイムゾーン付き ISO 日時 modified_time、文書の title、items 配列）。items には新規候補と、更新前と比べて内容が変わった既存項目を入れる。
 各項目に kind（新規は "new"、既存項目の変更は "changed"）、item_key、title、description の文字列を入れる。description には担当・期限を裏付ける発言を含める。
+"changed" は同じ Drive 文書（同じ id）を以前処理したときの項目が、その文書の更新版で変わった場合だけ使う。
+別の文書で以前に出た作業と同じでも "new" にして、description に以前の候補との関係を書く。
 担当が明記されていればその人を優先する。明記がなくても、発言者が「私が対応します」と引き受けた場合や、依頼と応答から担当を一人に推定できる場合は、owner_name にその人の会議での名前を入れる。単なる発案者や話題に出た人を担当とみなさない。推定の場合は description に「担当推定」と根拠の発言を短く記す。
 期限が一日に確定した場合だけ due_date に日本時間の日付（YYYY-MM-DD）を入れる。
 複数人や不明の担当、曖昧な期限の欄は省略し、手動確認用に発言を説明に残す。
@@ -154,11 +156,97 @@ def extract(prompt, output):
                "--ro-bind", "/dev/null", str(key_path), "--",
                "codex", "exec", "--ephemeral", "-s", "read-only",
                "-C", str(ROOT), "--output-last-message", str(output), "-"]
-    subprocess.run(command, env=env, input=prompt, text=True, stdout=subprocess.DEVNULL,
-                   stderr=subprocess.DEVNULL, timeout=900, check=True)
+    with (STATE / "extract-stderr.log").open("w") as stderr:
+        subprocess.run(command, env=env, input=prompt, text=True, stdout=subprocess.DEVNULL,
+                       stderr=stderr, timeout=900, check=True)
+
+
+def log_error(message):
+    stamp = datetime.now(timezone.utc).isoformat()
+    with (STATE / "error.log").open("a", encoding="utf-8") as log:
+        log.write(f"{stamp} {' '.join(message.splitlines())}\n")
+
+
+def normalize_result(result, history):
+    if not isinstance(result, dict):
+        raise ValueError("抽出結果には JSON オブジェクトが必要です")
+    if result.get("listed") is not True:
+        raise RuntimeError("Drive の全件列挙に失敗")
+    processed, review, retry = (result.get(k) for k in ("processed", "review", "retry"))
+    if not (isinstance(review, str) and isinstance(retry, list)
+            and all(isinstance(msg, str) for msg in retry) and isinstance(processed, list)
+            and all(isinstance(doc, dict) and isinstance(doc.get("id"), str)
+                    and doc["id"].strip() for doc in processed)):
+        raise ValueError("抽出結果の形式が不正")
+    if len({doc["id"] for doc in processed}) != len(processed):
+        raise ValueError("文書 ID が重複しています")
+    raw_items = [item for doc in processed if isinstance(doc.get("items"), list)
+                 for item in doc["items"]]
+    changes = result.get("has_changes")
+    if not isinstance(changes, bool) or ((changes or raw_items) and not review.strip()):
+        raise ValueError("新規候補または変更点の確認内容が必要です")
+    if changes != any(isinstance(item, dict) and item.get("kind") == "changed" for item in raw_items):
+        raise ValueError("変更の有無と項目ごとの判定が一致しません")
+
+    known = {}
+    for run in history:
+        for doc in run["processed"]:
+            for item in doc["items"]:
+                known.setdefault(item["item_key"], set()).add(doc["id"])
+
+    accepted, excluded, notes = [], [], []
+    for doc in processed:
+        doc_id = doc["id"]
+        corrections = []
+        try:
+            validate_documents([doc])
+            validate_revisions([doc])
+            for item in doc["items"]:
+                key, kind = item["item_key"], item.get("kind")
+                previous_ids = known.get(key, ())
+                if kind not in ("new", "changed"):
+                    raise ValueError(f"項目 {key} の新規・変更区分が不正")
+                if doc_id in previous_ids and kind != "changed":
+                    raise ValueError(f"項目 {key} は同じ文書で処理済みのため changed が必要")
+                if kind == "changed" and not previous_ids:
+                    raise ValueError(f"項目 {key} はどの文書でも未登録のため changed にできない")
+                if kind == "changed" and doc_id not in previous_ids:
+                    corrections.append((item, ", ".join(sorted(previous_ids))))
+        except ValueError as exc:
+            title = doc.get("title")
+            if not isinstance(title, str) or not title.strip():
+                title = "タイトル不明"
+            message = f"文書 {title}（{doc_id}）を除外：{exc}。未登録。次回抽出し直す"
+            excluded.append(doc_id)
+            notes.append(message)
+            log_error(message)
+            continue
+
+        for item, previous_ids in corrections:
+            item["kind"] = "new"
+            notes.append(f"文書 {doc_id} の項目 {item['item_key']} は以前の文書 {previous_ids} の候補と"
+                         "同じ作業の可能性があります。確定時に既存タスクへの追記を選ぶか確認してください。")
+        accepted.append(doc)
+
+    retry.extend(notes)
+    if notes:
+        review = "\n".join(([review] if review else []) + notes)
+    result.update(processed=accepted, excluded=excluded, review=review, sync_version=2,
+                  has_changes=any(item["kind"] == "changed" for doc in accepted for item in doc["items"]))
 
 
 def main(retry_on_startup=False):
+    try:
+        run_review(retry_on_startup)
+    except Exception as exc:
+        try:
+            log_error(f"{type(exc).__name__}: {exc}")
+        except OSError as log_exc:
+            exc.add_note(f"error.log に記録できませんでした: {log_exc}")
+        raise
+
+
+def run_review(retry_on_startup):
     os.umask(0o077)
     STATE.mkdir(parents=True, exist_ok=True)
     with (STATE / "lock").open("w") as lock:
@@ -188,7 +276,7 @@ def main(retry_on_startup=False):
         history = [json.loads(p.read_text()) for p in sorted(STATE.glob("review-*.json"))]
         history = [run for run in history if run.get("sync_version") in (1, 2)]
         seen = {f["id"]: f["modified_time"] for run in history for f in run["processed"]}
-        previous = [run["review"] for run in history if run["review"]]
+        previous = [run["review"] for run in history if run["review"] and not run.get("excluded")]
         prompt = PROMPT + json.dumps({"seen": seen, "previous": previous, "previous_items": [
             {"id": doc["id"], "items": doc["items"]} for run in history
             for doc in run["processed"] if doc.get("items")]}, ensure_ascii=False)
@@ -197,32 +285,8 @@ def main(retry_on_startup=False):
             extract(prompt, output)
             raw = output.read_text().strip()
             result = json.loads(raw.removeprefix("```json").removesuffix("```").strip())
-            if result.get("listed") is not True:
-                raise RuntimeError("Drive の全件列挙に失敗")
+            normalize_result(result, history)
             processed, review, retry = (result[k] for k in ("processed", "review", "retry"))
-            if not (isinstance(review, str) and isinstance(retry, list)
-                    and all(isinstance(msg, str) for msg in retry) and isinstance(processed, list)
-                    and all(isinstance(f, dict) and all(isinstance(f.get(k), str) and f[k]
-                            for k in ("id", "modified_time")) for f in processed)):
-                raise ValueError("抽出結果の形式が不正")
-            validate_documents(processed)
-            validate_revisions(processed)
-            changes = result.get("has_changes")
-            if not isinstance(changes, bool) or ((changes or any(doc["items"] for doc in processed))
-                                                 and not review.strip()):
-                raise ValueError("新規候補または変更点の確認内容が必要です")
-            known = {(doc["id"], item["item_key"]) for run in history
-                     for doc in run["processed"] for item in doc["items"]}
-            found_change = False
-            for doc in processed:
-                for item in doc["items"]:
-                    existing = (doc["id"], item["item_key"]) in known
-                    if item.get("kind") != ("changed" if existing else "new"):
-                        raise ValueError("項目の新規・変更区分と元の文書ID・項目キーが一致しません")
-                    found_change |= existing
-            if found_change != changes:
-                raise ValueError("変更の有無と項目ごとの判定が一致しません")
-            result["sync_version"] = 2
             if processed or review or retry:
                 output.write_text(json.dumps(result, ensure_ascii=False, indent=2))
                 output.replace(outbox)
