@@ -385,7 +385,8 @@ class MinutesTest(unittest.TestCase):
                  dict(base, has_changes="no"), dict(base, review=""), dict(base, review=None),
                  dict(base, retry="text"), dict(base, retry=[1]), dict(base, processed={"id": "d"}),
                  dict(base, processed=["d"]), dict(base, processed=[dict(doc, id="")]),
-                 dict(base, processed=[{k: v for k, v in doc.items() if k != "id"}]), "not json"]
+                 dict(base, processed=[{k: v for k, v in doc.items() if k != "id"}]),
+                 dict(base, processed=[dict(doc, items=[dict(doc["items"][0], kind="changed")])]), "not json"]
         for result in cases:
             with self.subTest(result=result), tempfile.TemporaryDirectory() as tmp:
                 state = Path(tmp)
@@ -400,6 +401,23 @@ class MinutesTest(unittest.TestCase):
                 self.assertFalse((state / "outbox.json").exists())
                 self.assertFalse(list(state.glob("review-*.json")))
                 self.assertRegex((state / "error.log").read_text(), r"(RuntimeError|ValueError|JSONDecodeError)")
+
+    def test_unwritable_error_log_does_not_block_valid_documents(self):
+        good = {"id": "good", "title": "会議A", "modified_time": "2026-12-05T00:00:00Z",
+                "items": [{"kind": "new", "item_key": "a", "title": "作業A", "description": "合意"}]}
+        bad = {"id": "bad", "title": "会議B", "modified_time": "2026-12-08T00:00:00Z",
+               "items": [{"kind": "new", "item_key": "b", "title": "作業B", "description": "合意",
+                          "due_date": "火曜日"}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            with (patch("sys.stderr", new_callable=io.StringIO) as err,
+                  patch.object(minutes, "log_error", side_effect=PermissionError("書けない"))):
+                calls = self.run_once(state, {"listed": True, "processed": [good, bad], "review": "候補",
+                                              "retry": [], "has_changes": False})
+            self.assertEqual([a.get("external_id") or a["item_key"] for _, a in calls], ["good", "a"])
+            saved = json.loads(next(state.glob("review-*.json")).read_text())
+            self.assertTrue(any("bad" in msg for msg in saved["retry"]))
+            self.assertIn("bad", err.getvalue())
 
     def test_extract_keeps_codex_stderr(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -4,6 +4,7 @@ import fcntl
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import urllib.request
 from urllib.parse import urlsplit
@@ -219,7 +220,10 @@ def normalize_result(result, history):
             message = f"文書 {title}（{doc_id}）を除外：{exc}。未登録。次回抽出し直す"
             excluded.append(doc_id)
             notes.append(message)
-            log_error(message)
+            try:
+                log_error(message)
+            except OSError:
+                print(message, file=sys.stderr)
             continue
 
         for item, previous_ids in corrections:
