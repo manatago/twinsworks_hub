@@ -477,8 +477,8 @@ def review_and_publish(payload, pending):
         pending.unlink()
     try:
         print(f"処理文書 {len(processed)} 件、再確認 {len(retry)} 件。保存先 {STATE}")
-    except OSError:
-        pass  # 送信・履歴は確定済み。表示の失敗で結果を変えない。
+    except Exception:  # noqa: BLE001 - 表示だけの処理。送信・履歴は確定済みなので、表示の失敗で結果を変えない。
+        pass
     return partial
 
 

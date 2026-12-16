@@ -757,16 +757,19 @@ class ErrorHandlingTest(ReportedTest):
 
     # F3（PR レビュー）
     def test_unprintable_summary_keeps_success(self):
-        class Broken(io.StringIO):
-            def write(self, text):
-                raise BrokenPipeError("stdout")
-        with tempfile.TemporaryDirectory() as tmp:
-            state = Path(tmp)
-            with patch("sys.stdout", Broken()):
-                log = self.run_attempts(state, [clean()])
-            self.assertIsNone(log["error"])
-            self.assertEqual(self.reported()["outcome"], "success")
-            self.assertFalse((state / "pending").exists())
+        for error in (BrokenPipeError("stdout"), UnicodeEncodeError("ascii", "処理", 0, 1, "strict"),
+                      ValueError("I/O operation on closed file")):
+            class Broken(io.StringIO):
+                def write(self, text, error=error):
+                    raise error
+            with self.subTest(error=type(error).__name__), tempfile.TemporaryDirectory() as tmp:
+                self.report.reset_mock()
+                state = Path(tmp)
+                with patch("sys.stdout", Broken()):
+                    log = self.run_attempts(state, [clean()])
+                self.assertIsNone(log["error"])
+                self.assertEqual(self.reported()["outcome"], "success")
+                self.assertFalse((state / "pending").exists())
 
     # T7
     def test_unprocessed_documents(self):

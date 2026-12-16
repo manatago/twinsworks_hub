@@ -136,11 +136,14 @@ class IngestionRunsTest(unittest.TestCase):
             dict(payload(), finished_at="2026-12-16T09:00:00"),
             dict(payload(), finished_at="yesterday"),
             dict(payload(), finished_at="0001-01-01T00:00:00+09:00"),
+            dict(payload(), finished_at="2000-01-01T08:59:59+09:00"),
         ]
         for args in bad:
             with self.subTest(args=args), self.assertRaises(ValueError):
                 services.ingestion_report_run(**args)
         self.assertEqual(self.count(), 0)
+        services.ingestion_report_run(**dict(payload(), finished_at="2000-01-01T09:00:00+09:00"))
+        self.assertEqual(self.count(), 1)
 
     # T13
     def test_scopes_are_enforced_separately(self):
