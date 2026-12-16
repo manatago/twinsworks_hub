@@ -25,7 +25,8 @@
 | ingestion.report_run | 議事メモの実行結果を記録（実行 ID で重複排除） | ingestion:write |
 | ingestion.run_status | 最新の実行結果、最終成功日時、連続失敗の開始日時と件数を取得 | tasks:read |
 | ingestion.runs_list | 指定した seq より後の実行結果を seq 順に取得（1〜500 件） | tasks:read |
-| notifications.list | `after_seq`（既定0）より後の知らせを番号順に取得。limit（1〜200、既定50） | tasks:read |
+| notifications.list | `after_seq`（0〜2^63−1、既定0）より後の知らせを番号順に取得。limit（1〜200、既定50） | tasks:read |
+| notifications.reads | 直近20件の読み取り記録を新しい順に返す | ingestion:write |
 | notifications.send_test | 試験の知らせを作り、その番号と直近20件の読み取り記録を返す | ingestion:write |
 
 ## 文書の置き方

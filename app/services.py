@@ -998,8 +998,9 @@ def _status_notification_message(heading, state):
         since = _notification_datetime(state["problem_since"])
         lines.append(f"・問題：最初の日時 {since}、続いた回数 {state['problem_count']}回")
     if state["stale_open"]:
+        since = _notification_datetime(state["stale_since"])
         lines.append(
-            f"・停止：最後の成功 {_last_success_text(state)}、"
+            f"・停止：始まった日時 {since}、最後の成功 {_last_success_text(state)}、"
             f"その後に受けた報告 {state['reports_since_success']}回"
         )
     return "\n".join(lines)
@@ -1102,8 +1103,8 @@ def notifications_collect(now=None, *, from_worker=False, lock_wait_seconds=None
 
 def notifications_list(after_seq=0, limit=50) -> dict:
     agent = auth.require_scope("tasks:read")
-    if type(after_seq) is not int or after_seq < 0:
-        raise ValueError("after_seq は0以上の整数を指定してください。")
+    if type(after_seq) is not int or not 0 <= after_seq <= 2**63 - 1:
+        raise ValueError("after_seq は0〜9223372036854775807の整数を指定してください。")
     if type(limit) is not int or not 1 <= limit <= 200:
         raise ValueError("取得件数は1〜200の整数を指定してください。")
     with db.connect() as conn:
@@ -1127,6 +1128,20 @@ def notifications_list(after_seq=0, limit=50) -> dict:
     return db.to_jsonable({"notifications": rows, "latest_seq": latest_seq})
 
 
+def _recent_notification_reads(conn):
+    return _rows(
+        conn, "SELECT agent_name, read_at, after_seq, last_seq FROM notification_reads"
+        " ORDER BY id DESC LIMIT 20",
+    )
+
+
+def notifications_reads() -> dict:
+    auth.require_scope("ingestion:write")
+    with db.connect() as conn:
+        reads = _recent_notification_reads(conn)
+    return db.to_jsonable({"reads": reads})
+
+
 def notifications_send_test() -> dict:
     auth.require_scope("ingestion:write")
     with db.connect() as conn:
@@ -1138,8 +1153,5 @@ def notifications_send_test() -> dict:
             "INSERT INTO notifications (seq, kind, message, created_at) VALUES (%s, 'test', %s, %s)",
             (seq, f"テスト通知 {seq}\n作成：{_notification_datetime(now)}", now),
         )
-        reads = _rows(
-            conn, "SELECT agent_name, read_at, after_seq, last_seq FROM notification_reads"
-            " ORDER BY id DESC LIMIT 20",
-        )
+        reads = _recent_notification_reads(conn)
     return db.to_jsonable({"seq": seq, "reads": reads})

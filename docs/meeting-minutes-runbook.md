@@ -9,7 +9,7 @@ twins works の会議メモ（Google Meet の Gemini メモ）を基盤に取り
 
 ## 手順
 
-1. 初回導入時は、先に基盤の DB に `scripts/apply_migrations.sh` で 0011_notifications.sql までのマイグレーションを適用し、対応するサーバーを起動する。次にこの PC の定期処理を更新する。実行環境の `MINUTES_MCP_URL` にローカルの基盤または基盤への SSH 転送先（例 `http://127.0.0.1:8001/mcp`）、`MINUTES_MCP_KEY_FILE` に ingestion:write と tasks:write を持つキーのファイルパスを設定する。
+1. 初回導入時は、先に基盤の DB に `scripts/apply_migrations.sh` で 0011_notifications.sql までのマイグレーションを適用し、対応するサーバーを起動する。移行の間はアプリとワーカーを止める。次にこの PC の定期処理を更新する。実行環境の `MINUTES_MCP_URL` にローカルの基盤または基盤への SSH 転送先（例 `http://127.0.0.1:8001/mcp`）、`MINUTES_MCP_KEY_FILE` に ingestion:write と tasks:write を持つキーのファイルパスを設定する。
 2. Linux の `bwrap`（Bubblewrap）が必要。抽出プロセスではキーの実体を読み取れないようにする。
 3. `python3 scripts/review_meeting_minutes.py` を実行する。Drive のファイル ID と更新日時で新規・更新分を選び、読めた文書と合意済みの未完了作業を抽出する。
 4. スクリプトは抽出結果をローカルに保存し、文書を documents.ingest、各項目を candidates.propose へ送る。途中で失敗した場合は同じコマンドで保存済みの内容を再送し、続けて新着・更新を確認する。基盤は文書 ID と項目キーで重複を防ぐ。

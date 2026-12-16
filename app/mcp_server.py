@@ -1,6 +1,6 @@
 """MCP サーバー（エージェント向けの主窓口）。
 
-ツールは20個。実処理はサービス層（app.services）に委譲し、
+ツールは21個。実処理はサービス層（app.services）に委譲し、
 権限チェックはサービス層で強制する。
 """
 
@@ -224,6 +224,12 @@ def notifications_list(after_seq: Annotated[int, Field(strict=True)] = 0,
                        limit: Annotated[int, Field(strict=True)] = 50) -> dict:
     """議事メモの知らせを after_seq より後から番号順に取得する（tasks:read）。"""
     return services.notifications_list(after_seq, limit)
+
+
+@mcp.tool(name="notifications.reads")
+def notifications_reads() -> dict:
+    """直近20件の読み取り記録を新しい順に返す（ingestion:write）。"""
+    return services.notifications_reads()
 
 
 @mcp.tool(name="notifications.send_test")

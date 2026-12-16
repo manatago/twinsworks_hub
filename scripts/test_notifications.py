@@ -450,7 +450,8 @@ class NotificationsTest(unittest.TestCase):
             self.assertEqual(self.kinds(), ["run_stale"])
             self.assertEqual(len(self.collect(120 * H + S)), 1)
             self.assertEqual(self.kinds(), ["run_stale", "run_reminder"])
-            self.assertIn("・停止：最後の成功 移行の後は無し、その後に受けた報告 0回", self.notes()[-1][2])
+            self.assertIn(f"・停止：始まった日時 {jst(BASE + 48 * H + S)}、最後の成功 移行の後は無し、"
+                          "その後に受けた報告 0回", self.notes()[-1][2])
         with self.subTest("同じまとめで問題を作った"):
             self.reset()
             self.fail(timedelta(0))
@@ -482,7 +483,8 @@ class NotificationsTest(unittest.TestCase):
                 if kinds:
                     message = self.notes()[-1][2]
                     self.assertEqual(f"・問題：最初の日時 {jst(BASE + H)}、続いた回数 1回" in message, problem)
-                    self.assertEqual("・停止：最後の成功 移行の後は無し、その後に受けた報告 " in message, stale)
+                    self.assertEqual(f"・停止：始まった日時 {jst(BASE + 48 * H + S)}、最後の成功 移行の後は無し、"
+                                     "その後に受けた報告 " in message, stale)
                 state = self.sql("SELECT problem_open, stale_open, problem_count, reports_since_success,"
                                  " last_success_at, problem_since, stale_since FROM notification_state")[0]
                 self.assertEqual(state, (False, False, 0, 0, BASE + 49 * H, None, None))
@@ -533,7 +535,8 @@ class NotificationsTest(unittest.TestCase):
         for limit in (1, 50, 200):
             self.assertEqual(len(services.notifications_list(limit=limit)["notifications"]),
                              min(limit, 5))
-        bad = [{"limit": 0}, {"limit": 201}, {"after_seq": -1}]
+        self.assertEqual(services.notifications_list(after_seq=2 ** 63 - 1)["notifications"], [])
+        bad = [{"limit": 0}, {"limit": 201}, {"after_seq": -1}, {"after_seq": 2 ** 63}]
         for value in (True, 1.0, "1"):
             bad += [{"limit": value}, {"after_seq": value}]
         for args in bad:
@@ -575,10 +578,13 @@ class NotificationsTest(unittest.TestCase):
         for index in range(201):
             services.notifications_list(after_seq=index)
         self.assertEqual(self.sql("SELECT count(*) FROM notification_reads")[0][0], 200)
-        reads = services.notifications_send_test()["reads"]
+        total = len(self.notes())
+        reads = services.notifications_reads()["reads"]
+        self.assertEqual(len(self.notes()), total)  # 記録を見るだけでは知らせを作らない
         self.assertEqual([r["after_seq"] for r in reads], list(range(200, 180, -1)))
         self.assertEqual(reads[0]["agent_name"], "muse")
         self.assertEqual(set(reads[0]), {"agent_name", "read_at", "after_seq", "last_seq"})
+        self.assertEqual(services.notifications_send_test()["reads"], reads)
 
     # T15
     def test_scopes(self):
@@ -598,10 +604,13 @@ class NotificationsTest(unittest.TestCase):
                     self.assertEqual(self.snapshot(), before)
                 before = self.snapshot()
                 if can_test:
+                    services.notifications_reads()
+                    self.assertEqual(self.snapshot(), before)
                     services.notifications_send_test()
                 else:
-                    with self.assertRaises(PermissionError):
-                        services.notifications_send_test()
+                    for call in (services.notifications_reads, services.notifications_send_test):
+                        with self.assertRaises(PermissionError):
+                            call()
                     self.assertEqual(self.snapshot(), before)
 
     # T16
@@ -853,7 +862,8 @@ class NotificationsTest(unittest.TestCase):
                 kinds = [n[1] for n in self.notes() if n[0] in created]
                 self.assertEqual(kinds, [kind] if kind else [])
         both = [f"・問題：最初の日時 {jst(BASE)}、続いた回数 5回",
-                f"・停止：最後の成功 {jst(BASE - S)}、その後に受けた報告 5回"]
+                f"・停止：始まった日時 {jst(BASE + 48 * H + S)}、最後の成功 {jst(BASE - S)}、"
+                f"その後に受けた報告 5回"]
         reminder = self.notes("run_reminder")[-1][2]
         for line in both:
             self.assertIn(line, reminder)
@@ -932,6 +942,8 @@ class NotificationsTest(unittest.TestCase):
         doc_text = (ROOT / "docs/mcp-tools.md").read_text()
         self.assertRegex(doc_text, r"\| notifications\.list \|[^\n]*after_seq[^\n]*50[^\n]*\| tasks:read \|")
         self.assertRegex(doc_text, r"\| notifications\.send_test \|[^\n]*\| ingestion:write \|")
+        self.assertRegex(doc_text, r"\| notifications\.reads \|[^\n]*\| ingestion:write \|")
+        self.assertEqual(listed["notifications.reads"].inputSchema.get("properties", {}), {})
 
         doc = self.doc("定例")
         call_tool("candidates.propose", {"document_id": doc, "item_key": "k", "title": "見積"})
@@ -942,6 +954,7 @@ class NotificationsTest(unittest.TestCase):
         last = first["notifications"][-1]["seq"]
         self.assertEqual(call_tool("notifications.list", {"after_seq": last})["notifications"], [])
         self.assertEqual(call_tool("notifications.send_test", {})["seq"], last + 1)
+        self.assertEqual(call_tool("notifications.reads", {})["reads"][0]["after_seq"], last)
         for args in ({"after_seq": True}, {"after_seq": 1.5}, {"after_seq": "1"},
                      {"limit": True}, {"limit": 2.0}, {"limit": "5"}, {"limit": 0}):
             with self.subTest(args=args), self.assertRaises(Exception):
@@ -953,6 +966,23 @@ class NotificationsTest(unittest.TestCase):
         with self.assertRaisesRegex(Exception, "missing scope: ingestion:write"):
             call_tool("notifications.send_test", {})
         self.assertEqual(len(self.notes()), 2)
+
+
+class DeployOrderTest(unittest.TestCase):
+    """配備は、アプリとワーカーを止めてから移行する（移行の後に古いアプリが案を受けると出来事が残らないため）。"""
+
+    def test_app_and_worker_stop_before_migrations(self):
+        lines = (ROOT / "scripts/deploy_main.sh").read_text().splitlines()
+        build = lines.index("docker compose build app worker uriage")
+        stop = lines.index("docker compose stop app worker")
+        migrate = lines.index("bash scripts/apply_migrations.sh")
+        start = lines.index("docker compose up -d --no-deps app worker uriage")
+        self.assertLess(build, stop)  # 止まっている間にイメージを作らない
+        self.assertEqual(migrate, stop + 1)
+        self.assertLess(migrate, start)
+        update = (ROOT / "docs/deploy.md").read_text().split("## 更新", 1)[1]
+        self.assertLess(update.index("docker compose stop app worker"),
+                        update.index("bash scripts/apply_migrations.sh"))
 
 
 class WorkerLoopTest(unittest.TestCase):
