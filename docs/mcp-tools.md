@@ -22,6 +22,9 @@
 | documents.get | 1件のメタ情報＋locator＋本文（基盤内で生成した文書のみ） | documents:read |
 | documents.ingest | 文書の登録（source＋external_id で重複排除。本文を渡すと DB に保存） | ingestion:write |
 | ingestion.record_checkpoint | 定期取得の最終位置を記録 | ingestion:write |
+| ingestion.report_run | 議事メモの実行結果を記録（実行 ID で重複排除） | ingestion:write |
+| ingestion.run_status | 最新の実行結果、最終成功日時、連続失敗の開始日時と件数を取得 | tasks:read |
+| ingestion.runs_list | 指定した seq より後の実行結果を seq 順に取得（1〜500 件） | tasks:read |
 
 ## 文書の置き方
 
