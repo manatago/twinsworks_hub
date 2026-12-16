@@ -615,6 +615,12 @@ def ingestion_report_run(run_id: str, source: str, outcome: str, stage: int | No
         raise ValueError("完了日時にはタイムゾーン付き ISO 日時を指定してください。") from exc
     if finished.utcoffset() is None:
         raise ValueError("完了日時にはタイムゾーン付き ISO 日時を指定してください。")
+    try:
+        finished = finished.astimezone(timezone.utc)
+    except OverflowError as exc:
+        raise ValueError("完了日時が扱える範囲を外れています。") from exc
+    if finished.year < 2000:
+        raise ValueError("完了日時が扱える範囲を外れています。")
     with db.connect() as conn:
         # 先に確保した seq のコミットが遅れてページングから漏れるのを防ぐ。
         conn.execute("LOCK TABLE ingestion_runs IN SHARE ROW EXCLUSIVE MODE")

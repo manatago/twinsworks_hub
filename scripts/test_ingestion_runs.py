@@ -135,6 +135,7 @@ class IngestionRunsTest(unittest.TestCase):
             payload(outcome="failure", stage=4, reason="invalid_json", error="会議の内容を含む例外"),
             dict(payload(), finished_at="2026-12-16T09:00:00"),
             dict(payload(), finished_at="yesterday"),
+            dict(payload(), finished_at="0001-01-01T00:00:00+09:00"),
         ]
         for args in bad:
             with self.subTest(args=args), self.assertRaises(ValueError):
@@ -205,16 +206,16 @@ class IngestionRunsTest(unittest.TestCase):
         with psycopg.connect(self.url) as conn:
             conn.execute("UPDATE ingestion_runs SET received_at = now() - interval '48 hours'")
         self.report()
-        with psycopg.connect(self.url) as conn:
-            conn.execute("UPDATE ingestion_runs SET received_at = now() - interval '48 hours 1 second'"
-                         " WHERE outcome = 'success'")
         status = services.ingestion_run_status("meeting-minutes")
         self.assertEqual(status["consecutive_failures"], 0)
-        with psycopg.connect(self.url) as conn:
-            now = conn.execute("SELECT now()").fetchone()[0]
-        age = now - datetime.fromisoformat(status["last_success_at"])
-        self.assertGreater(age, timedelta(hours=48))
-        self.assertLess(age, timedelta(hours=48, seconds=30))
+        for offset in ("47 hours 59 minutes 59 seconds", "48 hours", "48 hours 1 second"):
+            with self.subTest(offset=offset), psycopg.connect(self.url) as conn:
+                expected = conn.execute(
+                    "UPDATE ingestion_runs SET received_at = now() - %s::interval"
+                    " WHERE outcome = 'success' RETURNING received_at", (offset,)).fetchone()[0]
+                conn.commit()
+                status = services.ingestion_run_status("meeting-minutes")
+                self.assertEqual(datetime.fromisoformat(status["last_success_at"]), expected)
 
 
 if __name__ == "__main__":
