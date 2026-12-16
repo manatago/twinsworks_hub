@@ -27,12 +27,15 @@ bash scripts/backup_db.sh   # backups/ にダンプを出す（Git 管理外）
 ## 更新
 
 ```bash
-git pull
-docker compose build app worker uriage
-docker compose up -d --wait db
-docker compose stop app worker
-bash scripts/apply_migrations.sh && docker compose up -d --no-deps app worker uriage
+git pull &&
+docker compose build app worker uriage &&
+docker compose up -d --wait db &&
+docker compose stop app worker &&
+bash scripts/apply_migrations.sh &&
+docker compose up -d --no-deps app worker uriage
 ```
+
+どこかで失敗したら、その先へ進まない（ビルドや停止に失敗したまま移行しない）。
 
 ## main の自動反映
 

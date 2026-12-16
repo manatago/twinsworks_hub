@@ -983,6 +983,10 @@ class DeployOrderTest(unittest.TestCase):
         update = (ROOT / "docs/deploy.md").read_text().split("## 更新", 1)[1]
         self.assertLess(update.index("docker compose stop app worker"),
                         update.index("bash scripts/apply_migrations.sh"))
+        # 手動の手順も、どこかで失敗したら先へ進まない（止まらないまま移行しない）
+        block = update.split("```bash\n", 1)[1].split("```", 1)[0].strip().splitlines()
+        self.assertTrue(all(line.endswith(" &&") for line in block[:-1]), block)
+        self.assertNotIn("&&", block[-1])
 
 
 class WorkerLoopTest(unittest.TestCase):
