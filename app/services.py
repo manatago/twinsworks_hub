@@ -5,6 +5,7 @@
 """
 
 from datetime import datetime, timezone
+from uuid import UUID
 
 from psycopg.types.json import Jsonb
 
@@ -562,6 +563,116 @@ def ingestion_record_checkpoint(source: str,
             (source, last_external_id, last_seen_at),
         )
     return db.to_jsonable(row)
+
+
+_RUN_REASONS = {
+    1: {"config_invalid", "tool_unavailable"},
+    2: {"history_invalid", "outbox_invalid", "state_io"},
+    3: {"codex_failed", "codex_timeout", "codex_no_output"},
+    4: {"invalid_json", "listing_incomplete", "invalid_result", "all_unprocessed"},
+    5: {"publish_failed"},
+}
+_RUN_ERROR_TYPES = {
+    "ValueError", "RuntimeError", "OSError", "PermissionError", "FileNotFoundError",
+    "TimeoutError", "JSONDecodeError", "CalledProcessError", "TimeoutExpired",
+    "KeyError", "TypeError", "URLError", "HTTPError", "UnicodeDecodeError", "Exception",
+}
+
+_INGESTION_RUN_COLUMNS = (
+    "run_id, outcome, stage, reason_code, error_type, attempts, finished_at, received_at"
+)
+
+
+def ingestion_report_run(run_id: str, source: str, outcome: str, stage: int | None,
+                         reason_code: str | None, error_type: str | None,
+                         attempts: int, finished_at: str) -> dict:
+    auth.require_scope("ingestion:write")
+    if source != "meeting-minutes":
+        raise ValueError("取得元が不正です。")
+    if outcome not in ("success", "partial", "failure"):
+        raise ValueError("実行結果が不正です。")
+    if outcome == "success":
+        if stage is not None or reason_code is not None:
+            raise ValueError("成功時は段と理由コードを指定できません。")
+    elif (type(stage) is not int or not 1 <= stage <= 5
+          or not isinstance(reason_code, str) or not reason_code.strip()):
+        raise ValueError("段と理由コードを指定してください。")
+    if error_type is not None and (outcome != "failure" or error_type not in _RUN_ERROR_TYPES):
+        raise ValueError("例外の種類は失敗時だけ、決まった名前で指定できます。")
+    if outcome == "partial" and (stage, reason_code) != (4, "unprocessed_documents"):
+        raise ValueError("一部失敗の段と理由コードが不正です。")
+    if outcome == "failure" and reason_code not in _RUN_REASONS[stage]:
+        raise ValueError("段と理由コードの組み合わせが不正です。")
+    if type(attempts) is not int or not 0 <= attempts <= 3:
+        raise ValueError("抽出の回数は0〜3の整数を指定してください。")
+    try:
+        parsed_id = UUID(run_id)
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise ValueError("実行 ID には UUID を指定してください。") from exc
+    try:
+        finished = datetime.fromisoformat(finished_at)
+    except (ValueError, TypeError) as exc:
+        raise ValueError("完了日時にはタイムゾーン付き ISO 日時を指定してください。") from exc
+    if finished.utcoffset() is None:
+        raise ValueError("完了日時にはタイムゾーン付き ISO 日時を指定してください。")
+    with db.connect() as conn:
+        # 先に確保した seq のコミットが遅れてページングから漏れるのを防ぐ。
+        conn.execute("LOCK TABLE ingestion_runs IN SHARE ROW EXCLUSIVE MODE")
+        conn.execute(
+            "INSERT INTO ingestion_runs"
+            " (run_id, source, outcome, stage, reason_code, error_type, attempts, finished_at, received_at)"
+            " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, clock_timestamp())"
+            " ON CONFLICT (run_id) DO NOTHING",
+            (parsed_id, source, outcome, stage, reason_code, error_type, attempts, finished),
+        )
+    return {"id": run_id}
+
+
+def ingestion_run_status(source: str) -> dict:
+    auth.require_scope("tasks:read")
+    with db.connect() as conn:
+        row = _row(
+            conn,
+            f"""
+            WITH last_success AS (
+                SELECT seq, received_at FROM ingestion_runs
+                WHERE source = %(source)s AND outcome = 'success'
+                ORDER BY seq DESC LIMIT 1
+            ), failing AS (
+                SELECT seq, received_at FROM ingestion_runs
+                WHERE source = %(source)s AND seq > COALESCE((SELECT seq FROM last_success), 0)
+            )
+            SELECT last_report.*,
+                   (SELECT received_at FROM last_success) AS last_success_at,
+                   (SELECT received_at FROM failing ORDER BY seq LIMIT 1) AS failing_since,
+                   (SELECT count(*) FROM failing) AS consecutive_failures
+            FROM (SELECT 1) AS status
+            LEFT JOIN (
+                SELECT {_INGESTION_RUN_COLUMNS} FROM ingestion_runs
+                WHERE source = %(source)s ORDER BY seq DESC LIMIT 1
+            ) AS last_report ON true
+            """,
+            {"source": source},
+        )
+    status = {key: row.pop(key) for key in ("last_success_at", "failing_since", "consecutive_failures")}
+    status["last_report"] = row if row["run_id"] is not None else None
+    return db.to_jsonable(status)
+
+
+def ingestion_runs_list(source: str, after_seq: int = 0, limit: int = 100) -> list[dict]:
+    auth.require_scope("tasks:read")
+    if type(limit) is not int or not 1 <= limit <= 500:
+        raise ValueError("取得件数は1〜500の整数を指定してください。")
+    if type(after_seq) is not int:
+        raise ValueError("after_seq は整数を指定してください。")
+    with db.connect() as conn:
+        rows = _rows(
+            conn,
+            f"SELECT seq, {_INGESTION_RUN_COLUMNS} FROM ingestion_runs"
+            " WHERE source = %s AND seq > %s ORDER BY seq LIMIT %s",
+            (source, after_seq, limit),
+        )
+    return db.to_jsonable(rows)
 
 
 def _source_values(row):

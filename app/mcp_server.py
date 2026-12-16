@@ -191,6 +191,31 @@ def ingestion_record_checkpoint(source: str,
     )
 
 
+@mcp.tool(name="ingestion.report_run")
+def ingestion_report_run(run_id: str, source: str, outcome: str, stage: int | None,
+                         reason_code: str | None, error_type: str | None,
+                         attempts: int, finished_at: str) -> dict:
+    """議事メモの実行結果を記録する。同じ実行 ID の報告は1件だけ保存する。
+    （要 ingestion:write）"""
+    return services.ingestion_report_run(
+        run_id, source, outcome, stage, reason_code, error_type, attempts, finished_at,
+    )
+
+
+@mcp.tool(name="ingestion.run_status")
+def ingestion_run_status(source: str) -> dict:
+    """最新の実行結果と、最後の成功以降の連続失敗を取得する。
+    （要 tasks:read）"""
+    return services.ingestion_run_status(source)
+
+
+@mcp.tool(name="ingestion.runs_list")
+def ingestion_runs_list(source: str, after_seq: int = 0, limit: int = 100) -> list[dict]:
+    """指定した seq より後の実行結果を seq 順に取得する。
+    （要 tasks:read）"""
+    return services.ingestion_runs_list(source, after_seq, limit)
+
+
 @mcp.tool(name="candidates.propose")
 def candidates_propose(document_id: str, item_key: str, title: str, description: str | None = None,
                        owner_identity_id: str | None = None, project: str = "",
