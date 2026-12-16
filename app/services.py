@@ -4,7 +4,8 @@
 設計: docs/mcp-tools.md
 """
 
-from datetime import datetime, timezone
+from collections import defaultdict
+from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
 from psycopg.types.json import Jsonb
@@ -631,6 +632,10 @@ def ingestion_report_run(run_id: str, source: str, outcome: str, stage: int | No
             " ON CONFLICT (run_id) DO NOTHING",
             (parsed_id, source, outcome, stage, reason_code, error_type, attempts, finished),
         )
+    try:
+        notifications_collect(lock_wait_seconds=5)
+    except Exception as exc:
+        print(f"notifications_collect: {type(exc).__name__}", flush=True)
     return {"id": run_id}
 
 
@@ -728,6 +733,11 @@ def candidates_propose(document_id, item_key, title, description=None, owner_ide
             suggestions = suggested_task_ids(conn, title.strip(), description, project)
             conn.execute("UPDATE task_candidates SET suggested_task_ids=%s::uuid[] WHERE id=%s",
                          (suggestions, inserted["id"]))
+            _record_candidate_event(
+                conn, candidate_id=inserted["id"], document_id=document_id, kind="added",
+                candidate_title=title.strip(), owner_identity_id=fields.get("owner_identity_id"),
+                changed_fields=[],
+            )
             return db.to_jsonable(inserted)
         row = _row(conn, "SELECT * FROM task_candidates WHERE document_id=%s AND item_key=%s "
                    "FOR UPDATE", (document_id, item_key))
@@ -750,7 +760,28 @@ def candidates_propose(document_id, item_key, title, description=None, owner_ide
                     WHERE id=%s""",
                     (timestamp, Jsonb(reviewed), Jsonb(latest),
                      Jsonb(changes), Jsonb(changes), row["id"]))
+            if changes and changes != row["proposed_changes"]:
+                _record_candidate_event(
+                    conn, candidate_id=row["id"], document_id=document_id, kind="changed",
+                    candidate_title=row["title"], owner_identity_id=row["owner_identity_id"],
+                    changed_fields=list(changes),
+                )
         return db.to_jsonable({"id": row["id"], "state": row["state"]})
+
+
+def _record_candidate_event(conn, *, candidate_id, document_id, kind, candidate_title,
+                            owner_identity_id, changed_fields):
+    conn.execute(
+        """
+        INSERT INTO candidate_events
+            (candidate_id, document_id, kind, document_title, candidate_title, owner_name, changed_fields)
+        SELECT %s::uuid, documents.id, %s, documents.title, %s, identities.name, %s::text[]
+        FROM documents
+        LEFT JOIN identities ON identities.id = %s
+        WHERE documents.id = %s
+        """,
+        (candidate_id, kind, candidate_title, changed_fields, owner_identity_id, document_id),
+    )
 
 
 def candidates_list():
@@ -869,3 +900,246 @@ def _revision_note(conn, row):
                 value = datetime.fromisoformat(value).astimezone(JST).strftime("%Y-%m-%d %H:%M")
             lines.append(f"{label}：{value or '未設定'}")
     return "\n".join(lines)
+
+
+# ---------------------------------------------------------------- notifications
+
+_CANDIDATE_FIELD_LABELS = {
+    "title": "タイトル",
+    "description": "説明",
+    "owner_identity_id": "担当者",
+    "due_at": "期日",
+    "project": "プロジェクト",
+}
+_CANDIDATE_GRACE = timedelta(minutes=30)
+_STALE_INTERVAL = timedelta(hours=48)
+_REMINDER_INTERVAL = timedelta(hours=24)
+_RUN_STAGE_LABELS = {1: "準備", 2: "ローカル状態", 3: "抽出の実行", 4: "抽出の結果", 5: "送信"}
+
+
+def _notification_datetime(value):
+    return value.astimezone(JST).strftime("%Y-%m-%d %H:%M")
+
+
+def _candidate_notification_message(events):
+    by_candidate = defaultdict(list)
+    for event in events:
+        by_candidate[event["candidate_id"]].append(event)
+
+    added, changed = [], []
+    for candidate_events in by_candidate.values():
+        first = candidate_events[0]
+        addition = next((event for event in candidate_events if event["kind"] == "added"), None)
+        fields = {field for event in candidate_events for field in event["changed_fields"]}
+        labels = "、".join(label for field, label in _CANDIDATE_FIELD_LABELS.items() if field in fields)
+        if addition:
+            line = f"・{addition['candidate_title']}"
+            if addition["owner_name"] is not None:
+                line += f"（担当：{addition['owner_name']}）"
+            added.append(line)
+            if labels:
+                added.append(f"  変わる項目：{labels}")
+        else:
+            changed.append(f"・{first['candidate_title']}（変わる項目：{labels}）")
+
+    lines = [f"【議事メモのタスク案】{events[0]['document_title']}"]
+    if added:
+        lines.extend(["■ 新しい案", *added, "確認画面：https://xvps.tail90c25f.ts.net/?tab=candidates"])
+    if changed:
+        lines.extend(["■ 変更案", *changed, "確認画面：https://xvps.tail90c25f.ts.net/candidate-revisions"])
+    return "\n".join(lines)
+
+
+def _insert_notification(conn, kind, message, now) -> int:
+    return _row(
+        conn,
+        "INSERT INTO notifications (kind, message, created_at) VALUES (%s, %s, %s) RETURNING seq",
+        (kind, message, now),
+    )["seq"]
+
+
+def _mark_events(conn, event_ids, seq):
+    conn.execute(
+        "UPDATE candidate_events SET notification_seq = %s WHERE id = ANY(%s)",
+        (seq, event_ids),
+    )
+
+
+def _save_notify_state(conn, state):
+    conn.execute(
+        """
+        UPDATE notification_state SET
+            last_run_seq = %(last_run_seq)s,
+            last_success_at = %(last_success_at)s,
+            reports_since_success = %(reports_since_success)s,
+            problem_open = %(problem_open)s,
+            problem_since = %(problem_since)s,
+            problem_count = %(problem_count)s,
+            problem_outcome = %(problem_outcome)s,
+            problem_stage = %(problem_stage)s,
+            problem_reason = %(problem_reason)s,
+            stale_open = %(stale_open)s,
+            stale_since = %(stale_since)s,
+            last_status_notice_at = %(last_status_notice_at)s
+        WHERE id
+        """,
+        state,
+    )
+
+
+def _last_success_text(state):
+    last_success = state["last_success_at"]
+    return _notification_datetime(last_success) if last_success is not None else "移行の後は無し"
+
+
+def _status_notification_message(heading, state):
+    lines = [f"【議事メモの処理】{heading}"]
+    if state["problem_open"]:
+        since = _notification_datetime(state["problem_since"])
+        lines.append(f"・問題：最初の日時 {since}、続いた回数 {state['problem_count']}回")
+    if state["stale_open"]:
+        lines.append(
+            f"・停止：最後の成功 {_last_success_text(state)}、"
+            f"その後に受けた報告 {state['reports_since_success']}回"
+        )
+    return "\n".join(lines)
+
+
+def _apply_notification_run(state, run):
+    state["last_run_seq"] = run["seq"]
+    if run["outcome"] == "success":
+        message = None
+        if state["problem_open"] or state["stale_open"]:
+            message = _status_notification_message("復旧しました", state)
+        state.update(
+            last_success_at=run["received_at"], reports_since_success=0,
+            problem_open=False, problem_since=None, problem_count=0,
+            problem_outcome=None, problem_stage=None, problem_reason=None,
+            stale_open=False, stale_since=None,
+        )
+        return "run_recovered", message
+
+    stage, reason = run["stage"], run["reason_code"]
+    new_problem = not state["problem_open"]
+    signature_changed = (stage, reason) != (state["problem_stage"], state["problem_reason"])
+    if new_problem:
+        state.update(problem_open=True, problem_since=run["received_at"], problem_count=0)
+    state["reports_since_success"] += 1
+    state["problem_count"] += 1
+    state.update(problem_outcome=run["outcome"], problem_stage=stage, problem_reason=reason)
+    if not (new_problem or signature_changed):
+        return "run_problem", None
+    message = "\n".join([
+        "【議事メモの処理】問題が起きています",
+        f"結果：{run['outcome']}",
+        f"段：{stage} {_RUN_STAGE_LABELS[stage]}",
+        f"理由：{reason}",
+        f"続いた回数：{state['problem_count']}回",
+        f"最初の日時：{_notification_datetime(state['problem_since'])}",
+        "対処：docs/meeting-minutes-runbook.md の「失敗したとき」",
+    ])
+    return "run_problem", message
+
+
+def notifications_collect(now=None, *, from_worker=False, lock_wait_seconds=None) -> list[int]:
+    created = []
+    with db.connect() as conn:
+        if lock_wait_seconds is not None:
+            # set_config の第3引数 true は SET LOCAL と同じトランザクション内の設定。
+            conn.execute("SELECT set_config('lock_timeout', %s, true)", (f"{lock_wait_seconds}s",))
+        conn.execute("LOCK TABLE notifications IN SHARE ROW EXCLUSIVE MODE")
+        state = _row(conn, "SELECT * FROM notification_state WHERE id FOR UPDATE")
+        if now is None:
+            now = _row(conn, "SELECT clock_timestamp() AS now")["now"]
+
+        by_document = defaultdict(list)
+        for event in _rows(conn, "SELECT * FROM candidate_events WHERE notification_seq IS NULL ORDER BY id"):
+            by_document[event["document_id"]].append(event)
+        for events in by_document.values():
+            if from_worker and max(event["created_at"] for event in events) > now - _CANDIDATE_GRACE:
+                continue
+            seq = _insert_notification(conn, "candidates", _candidate_notification_message(events), now)
+            _mark_events(conn, [event["id"] for event in events], seq)
+            created.append(seq)
+
+        status_notified = False
+        for run in _rows(
+            conn, "SELECT seq, outcome, stage, reason_code, received_at FROM ingestion_runs"
+            " WHERE seq > %s ORDER BY seq", (state["last_run_seq"],),
+        ):
+            kind, message = _apply_notification_run(state, run)
+            if message is not None:
+                created.append(_insert_notification(conn, kind, message, now))
+                if kind == "run_problem":
+                    status_notified = True
+                    state["last_status_notice_at"] = now
+
+        monitor_started = state["monitor_started_at"]
+        stale_start = max(monitor_started, state["last_success_at"] or monitor_started)
+        if not state["stale_open"] and now - stale_start > _STALE_INTERVAL:
+            last_success = _last_success_text(state)
+            if state["last_success_at"] is None:
+                last_success += f"（監視の開始：{_notification_datetime(monitor_started)}）"
+            message = "\n".join([
+                "【議事メモの処理】48時間、成功の報告がありません",
+                f"最後の成功：{last_success}",
+                f"その後に受けた報告：{state['reports_since_success']}回",
+            ])
+            created.append(_insert_notification(conn, "run_stale", message, now))
+            state.update(stale_open=True, stale_since=now, last_status_notice_at=now)
+            status_notified = True
+
+        last_notice = state["last_status_notice_at"]
+        if ((state["problem_open"] or state["stale_open"]) and not status_notified
+                and last_notice is not None and now - last_notice > _REMINDER_INTERVAL):
+            message = _status_notification_message("まだ直っていません", state)
+            created.append(_insert_notification(conn, "run_reminder", message, now))
+            state["last_status_notice_at"] = now
+
+        _save_notify_state(conn, state)
+    return created
+
+
+def notifications_list(after_seq=0, limit=50) -> dict:
+    agent = auth.require_scope("tasks:read")
+    if type(after_seq) is not int or after_seq < 0:
+        raise ValueError("after_seq は0以上の整数を指定してください。")
+    if type(limit) is not int or not 1 <= limit <= 200:
+        raise ValueError("取得件数は1〜200の整数を指定してください。")
+    with db.connect() as conn:
+        latest_seq = _row(conn, "SELECT COALESCE(max(seq), 0) AS seq FROM notifications")["seq"]
+        rows = _rows(
+            conn,
+            "SELECT seq, kind, created_at, message FROM notifications"
+            " WHERE seq > %s AND seq <= %s ORDER BY seq LIMIT %s",
+            (after_seq, latest_seq, limit),
+        )
+        # 同時に読まれても200件に収まるよう、記録の追加と削除を直列化する。
+        conn.execute("LOCK TABLE notification_reads IN SHARE ROW EXCLUSIVE MODE")
+        conn.execute(
+            "INSERT INTO notification_reads (agent_name, after_seq, last_seq) VALUES (%s, %s, %s)",
+            (agent["name"], after_seq, rows[-1]["seq"] if rows else None),
+        )
+        conn.execute(
+            "DELETE FROM notification_reads"
+            " WHERE id < (SELECT id FROM notification_reads ORDER BY id DESC OFFSET 199 LIMIT 1)"
+        )
+    return db.to_jsonable({"notifications": rows, "latest_seq": latest_seq})
+
+
+def notifications_send_test() -> dict:
+    auth.require_scope("ingestion:write")
+    with db.connect() as conn:
+        conn.execute("LOCK TABLE notifications IN SHARE ROW EXCLUSIVE MODE")
+        row = _row(conn, "SELECT nextval(pg_get_serial_sequence('notifications', 'seq')) AS seq,"
+                         " clock_timestamp() AS now")
+        seq, now = row["seq"], row["now"]
+        conn.execute(
+            "INSERT INTO notifications (seq, kind, message, created_at) VALUES (%s, 'test', %s, %s)",
+            (seq, f"テスト通知 {seq}\n作成：{_notification_datetime(now)}", now),
+        )
+        reads = _rows(
+            conn, "SELECT agent_name, read_at, after_seq, last_seq FROM notification_reads"
+            " ORDER BY id DESC LIMIT 20",
+        )
+    return db.to_jsonable({"seq": seq, "reads": reads})
