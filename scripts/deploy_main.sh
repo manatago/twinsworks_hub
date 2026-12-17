@@ -35,6 +35,7 @@ if [[ ! -s "$backup_dir/$target.sql" ]]; then
     done
 fi
 docker compose up -d --wait db
+docker compose stop app worker
 bash scripts/apply_migrations.sh
 docker compose up -d --no-deps app worker uriage
 for attempt in {1..30}; do

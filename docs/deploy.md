@@ -27,11 +27,15 @@ bash scripts/backup_db.sh   # backups/ にダンプを出す（Git 管理外）
 ## 更新
 
 ```bash
-git pull
-docker compose build app worker uriage
-docker compose up -d --wait db
-bash scripts/apply_migrations.sh && docker compose up -d --no-deps app worker uriage
+git pull &&
+docker compose build app worker uriage &&
+docker compose up -d --wait db &&
+docker compose stop app worker &&
+bash scripts/apply_migrations.sh &&
+docker compose up -d --no-deps app worker uriage
 ```
+
+どこかで失敗したら、その先へ進まない（ビルドや停止に失敗したまま移行しない）。
 
 ## main の自動反映
 
@@ -43,4 +47,4 @@ bash scripts/apply_migrations.sh && docker compose up -d --no-deps app worker ur
 * * * * * /bin/bash "$HOME/.local/bin/twinsworks-deploy-main" "$HOME/twinsworks_hub" 2>&1 | /usr/bin/logger -t twinsworks-deploy
 ```
 
-ビルド、DBの起動・準備完了待ち、DBバックアップ、未適用の移行、Compose更新、DBを含むヘルスチェックの順で実行する。成功したコミットを本番チェックアウトの `.git/production-deploy/verified` に記録し、失敗した場合は次の確認で再試行する。自動バックアップは `backups/automatic/` に成功した最新7件を保持する。手動バックアップは別に保管する。同時実行はロックで防ぐ。更新履歴は `journalctl -t twinsworks-deploy` で確認できる。
+ビルド、DBの起動・準備完了待ち、DBバックアップ、アプリとワーカーの停止、未適用の移行、Compose更新、DBを含むヘルスチェックの順で実行する。移行の間はアプリとワーカーを止める（移行の後に古いアプリが書き込むと、新しい表に残すべき記録が抜けるため）。移行が失敗したときは、アプリとワーカーは止まったままになる（PC の定期処理の送信は失敗し、outbox に残って次の回に送り直される）。原因を直して main を更新すれば、次の確認で配備し直す。成功したコミットを本番チェックアウトの `.git/production-deploy/verified` に記録し、失敗した場合は次の確認で再試行する。自動バックアップは `backups/automatic/` に成功した最新7件を保持する。手動バックアップは別に保管する。同時実行はロックで防ぐ。更新履歴は `journalctl -t twinsworks-deploy` で確認できる。

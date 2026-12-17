@@ -8,6 +8,8 @@ import os
 import time
 from datetime import datetime, timezone
 
+from app import services
+
 from . import feed_fetch
 
 
@@ -24,7 +26,12 @@ def main() -> int:
         except Exception as exc:  # ループ自体は生かし続ける
             rc = -1
             print(f"feed_fetch crashed: {type(exc).__name__}: {exc}", flush=True)
-        print(f"feed_fetch finished rc={rc}; sleeping {interval}s", flush=True)
+        print(f"feed_fetch finished rc={rc}", flush=True)
+        try:
+            services.notifications_collect(from_worker=True)
+        except Exception as exc:
+            print(f"notifications_collect crashed: {type(exc).__name__}", flush=True)
+        print(f"sleeping {interval}s", flush=True)
         time.sleep(interval)
 
 

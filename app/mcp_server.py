@@ -1,11 +1,14 @@
 """MCP サーバー（エージェント向けの主窓口）。
 
-ツールは docs/mcp-tools.md の14個。実処理はサービス層（app.services）に委譲し、
+ツールは21個。実処理はサービス層（app.services）に委譲し、
 権限チェックはサービス層で強制する。
 """
 
+from typing import Annotated
+
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
+from pydantic import Field
 
 from . import services
 
@@ -214,6 +217,25 @@ def ingestion_runs_list(source: str, after_seq: int = 0, limit: int = 100) -> li
     """指定した seq より後の実行結果を seq 順に取得する。
     （要 tasks:read）"""
     return services.ingestion_runs_list(source, after_seq, limit)
+
+
+@mcp.tool(name="notifications.list")
+def notifications_list(after_seq: Annotated[int, Field(strict=True)] = 0,
+                       limit: Annotated[int, Field(strict=True)] = 50) -> dict:
+    """議事メモの知らせを after_seq より後から番号順に取得する（tasks:read）。"""
+    return services.notifications_list(after_seq, limit)
+
+
+@mcp.tool(name="notifications.reads")
+def notifications_reads() -> dict:
+    """直近20件の読み取り記録を新しい順に返す（ingestion:write）。"""
+    return services.notifications_reads()
+
+
+@mcp.tool(name="notifications.send_test")
+def notifications_send_test() -> dict:
+    """試験の知らせを作り、通知番号と直近の読み取り記録を返す（ingestion:write）。"""
+    return services.notifications_send_test()
 
 
 @mcp.tool(name="candidates.propose")
